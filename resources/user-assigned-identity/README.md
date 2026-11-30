@@ -2,7 +2,7 @@
 
 An Azure user-assigned managed identity gives an app a credential with no secret to manage. Several resources can share it, it can be given permissions before the compute exists, and Azure services accept its tokens. The identity always stays in Microsoft Entra ID in Azure. Options on Azure Local that keep an Azure identity need Microsoft Entra ID for every new token, so this guide doesn't list them. The alternatives below run on site, so the app doesn't need Azure while it runs. This guide describes the alternatives this project explored, what stayed the same and what changed when this project's sample moved from Azure to Azure Local. The [Sample](#sample) section links the code.
 
-How a pod trusts an external token issuer through federated identity credentials is in the [Microsoft Entra Workload ID guide](../workload-identity/README.md). Multi-rack deployments and [disconnected operations](https://learn.microsoft.com/azure/azure-local/manage/disconnected-operations-overview) are out of scope.
+How Microsoft Entra ID trusts a pod's Kubernetes-issued token through federated identity credentials is in the [Microsoft Entra Workload ID guide](../workload-identity/README.md). Multi-rack deployments and [disconnected operations](https://learn.microsoft.com/azure/azure-local/manage/disconnected-operations-overview) are out of scope.
 
 > **About the alternatives:** the open-source alternatives in this guide are examples this project explored, not Microsoft recommendations, and other alternatives may exist. Evaluate any alternative against your own requirements.
 
