@@ -17,7 +17,7 @@
 | Azure role assignments | Client roles of the called service, and claims in the access token | Each service checks the claims itself, for example the audience and the `roles` claim. |
 | Tokens accepted by Azure services | None | Keycloak's tokens are for services that trust the realm. |
 | Activity log and Microsoft Entra sign-in logs | Keycloak events | Keycloak's documentation: "By default, Keycloak does not store or display events in the Admin Console." The sample doesn't turn them on. |
-| Credential of a Microsoft Entra app registration | No equivalent | On Azure, a user-assigned identity can be a [federated identity credential of an Entra app](https://learn.microsoft.com/entra/identity/managed-identities-azure-resources/overview). A Keycloak client can't be one. |
+| Credential of a Microsoft Entra app registration | External OIDC federation; outside this guide's scope | On Azure, a user-assigned identity can be a [federated identity credential of an Entra app](https://learn.microsoft.com/entra/identity/managed-identities-azure-resources/overview). A Keycloak-issued token can also be exchanged for an Entra token when its issuer, subject and audience match the federated credential and Entra can reach the issuer's discovery document and signing keys. This requires Azure connectivity and isn't configured in the sample. |
 | Federated identity credentials | The realm's Kubernetes identity provider, and the client's federated JWT authenticator | See [Keycloak for workload identity](../../workload-identity/alternatives/keycloak.md). |
 
 ## How the Order Management sample does it
