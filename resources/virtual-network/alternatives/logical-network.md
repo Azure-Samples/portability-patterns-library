@@ -28,7 +28,7 @@ A [logical network](https://learn.microsoft.com/azure/azure-local/manage/create-
 | Application security groups | No equivalent | Rules use addresses and address ranges. |
 | NAT gateway, Azure Firewall, VPN gateway | No equivalent | The site's firewall and routers. |
 | Azure DDoS Protection | No equivalent | |
-| Flow logs, Network Watcher | No equivalent | Use the site's network monitoring. |
+| Flow logs, Network Watcher | No Azure equivalent | The [Network Watcher guide](../../network-watcher/README.md) maps each tool to options on Azure Local. |
 | Changing address space, subnets | Address prefix, IP pools, gateway, VLAN and switch are fixed after creation | Create a new logical network to change them. |
 
 ## On Azure Local
