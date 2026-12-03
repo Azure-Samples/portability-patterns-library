@@ -59,6 +59,9 @@
     "KeyVault": {
       "SecretsOfficerObjectIds": [ "<operations-group-object-id>" ]
     },
+    "ActiveDirectory": {
+      "ResetBindPassword": false
+    },
     "Keycloak": {
       "AdServer": "<domain-controller-fqdn>",
       "AdDomain": "<ad-domain>",

@@ -234,8 +234,8 @@ az group delete --name bcd-azurelocal
 
 The AKS cluster's Entra admin group and the objects `ad-setup.ps1` added to Active Directory stay;
 remove them by hand if you no longer need them. To deploy again, set
-`ActiveDirectory.ResetBindPassword` to `true` for that run, so Keycloak's bind account gets a
-password the new cluster has.
+`ActiveDirectory.ResetBindPassword` to `true` in the [settings](./docs/azure-local-settings.md#active-directory)
+for that run, so Keycloak's bind account gets a password the new cluster has.
 
 ## Understand how it works
 

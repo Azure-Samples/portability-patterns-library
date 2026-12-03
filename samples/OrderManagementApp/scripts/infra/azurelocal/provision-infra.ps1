@@ -80,8 +80,9 @@ param(
 
     # 4 vCPUs and 16 GB. List valid sizes with: az aksarc vmsize list --custom-location <custom-location-id>
     [string]$NodeVmSize = 'Standard_D4s_v3',
-    # Empty: a new cluster gets the newest generally available version the instance offers, and an
-    # existing one keeps its version. Set it to pin a version or to upgrade. List versions with:
+    # Empty: a new cluster gets the newest version the instance offers of the ones this sample was
+    # tested on (see Resolve-OmsKubernetesVersion), and an existing one keeps its version. Set it to
+    # pin a version or to upgrade. List versions with:
     # az aksarc get-versions --custom-location <custom-location-id>
     [string]$KubernetesVersion,
 
@@ -164,6 +165,7 @@ try {
     }
     $KubernetesVersion = $kubernetes.Version
     Write-Host "==> Kubernetes $KubernetesVersion ($($kubernetes.Reason))" -ForegroundColor Cyan
+    if (-not $kubernetes.Tested) { Write-Warning "This sample wasn't tested on Kubernetes $KubernetesVersion." }
 
     # The template finds the admin group by its uniqueName. A group created outside Bicep has none,
     # so it is given one once; uniqueName can't be changed afterwards.

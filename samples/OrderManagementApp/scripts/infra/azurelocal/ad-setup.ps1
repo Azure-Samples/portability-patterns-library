@@ -1,3 +1,4 @@
+#Requires -Version 7.3
 <#
 .SYNOPSIS
     Prepares the Azure Local site's existing Active Directory domain controller as the identity
@@ -294,50 +295,60 @@ try {
             if ($dcCert) {
                 Write-Host "    LDAPS already serves a certificate from '$($dcCert.Issuer)'"
             }
-            elseif ($dcCert = & $find) {
-                Write-Host "    the controller already has a certificate from '$($dcCert.Issuer)'"
-            }
             else {
-                # A CA this controller already runs is reused rather than stacking a second one.
-                if (-not (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration' -Name Active -ErrorAction SilentlyContinue).Active) {
-                    # The name Windows suggests when you install a CA by hand.
-                    if (-not $caName) {
-                        Import-Module ActiveDirectory
-                        $caName = "$((Get-ADDomain).NetBIOSName)-$env:COMPUTERNAME-CA"
-                    }
-                    Write-Host "    installing enterprise certificate authority '$caName'"
-                    Install-WindowsFeature -Name ADCS-Cert-Authority -IncludeManagementTools | Out-Null
-                    Import-Module ADCSDeployment
-                    try {
-                        Install-AdcsCertificationAuthority -CAType EnterpriseRootCA -CACommonName $caName `
-                            -KeyLength 2048 -HashAlgorithmName SHA256 `
-                            -ValidityPeriod Years -ValidityPeriodUnits 10 -Force | Out-Null
-                    }
-                    catch [Microsoft.CertificateServices.Deployment.Common.CA.CertificationAuthoritySetupException] {
-                        # Fine if a CA got configured after all; otherwise, say why it wasn't, for
-                        # example a key left by a CA removed earlier.
-                        if (-not (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration' -Name Active -ErrorAction SilentlyContinue).Active) {
-                            throw "Setting up the certificate authority '$caName' failed: $($_.Exception.Message)"
+                if ($stored = & $find) {
+                    Write-Host "    the controller has a certificate from '$($stored.Issuer)' that LDAPS doesn't serve yet"
+                }
+                else {
+                    # A CA this controller already runs is reused rather than stacking a second one.
+                    if (-not (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration' -Name Active -ErrorAction SilentlyContinue).Active) {
+                        # The name Windows suggests when you install a CA by hand.
+                        if (-not $caName) {
+                            Import-Module ActiveDirectory
+                            $caName = "$((Get-ADDomain).NetBIOSName)-$env:COMPUTERNAME-CA"
+                        }
+                        Write-Host "    installing enterprise certificate authority '$caName'"
+                        Install-WindowsFeature -Name ADCS-Cert-Authority -IncludeManagementTools | Out-Null
+                        Import-Module ADCSDeployment
+                        try {
+                            Install-AdcsCertificationAuthority -CAType EnterpriseRootCA -CACommonName $caName `
+                                -KeyLength 2048 -HashAlgorithmName SHA256 `
+                                -ValidityPeriod Years -ValidityPeriodUnits 10 -Force | Out-Null
+                        }
+                        catch [Microsoft.CertificateServices.Deployment.Common.CA.CertificationAuthoritySetupException] {
+                            # Fine if a CA got configured after all; otherwise, say why it wasn't, for
+                            # example a key left by a CA removed earlier.
+                            if (-not (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration' -Name Active -ErrorAction SilentlyContinue).Active) {
+                                throw "Setting up the certificate authority '$caName' failed: $($_.Exception.Message)"
+                            }
                         }
                     }
-                }
 
-                # Auto-enrolment is on a timer, so it's nudged rather than waited for.
-                $deadline = (Get-Date).AddMinutes(5)
-                while (-not ($dcCert = & $find) -and (Get-Date) -lt $deadline) {
-                    certutil -pulse | Out-Null
-                    Start-Sleep -Seconds 15
+                    # Auto-enrolment is on a timer, so it's nudged rather than waited for.
+                    $deadline = (Get-Date).AddMinutes(5)
+                    while (-not ($stored = & $find) -and (Get-Date) -lt $deadline) {
+                        certutil -pulse | Out-Null
+                        Start-Sleep -Seconds 15
+                    }
+                    if (-not $stored) { throw "The controller never enrolled a server authentication certificate for $dcName." }
                 }
-                if (-not $dcCert) { throw "The controller never enrolled a server authentication certificate for $dcName." }
 
                 # The controller serves other systems, so the directory is not restarted: the rootDSE
-                # 'renewServerCertificate' operation tells LDAP to load the new certificate in place.
+                # 'renewServerCertificate' operation tells LDAP to load the certificate in place.
                 # The bind is explicit because a remote session has no credentials to pass on.
                 $rootDse = [System.DirectoryServices.DirectoryEntry]::new('LDAP://localhost/RootDSE',
                     $directoryCredential.UserName, $directoryCredential.GetNetworkCredential().Password)
                 $rootDse.Properties['renewServerCertificate'].Value = 1
                 $rootDse.CommitChanges()
                 $rootDse.Dispose()
+
+                # Keycloak validates the certificate LDAPS serves, so that's what is checked, not the store.
+                $deadline = (Get-Date).AddMinutes(2)
+                while (-not ($dcCert = & $served) -and (Get-Date) -lt $deadline) { Start-Sleep -Seconds 5 }
+                if (-not $dcCert) {
+                    throw "LDAPS on ${dcName}:636 doesn't serve a valid certificate for $dcName, although the directory was told to load the one from '$($stored.Issuer)'. Check the controller's certificates, or prepare the directory yourself (-Skip ActiveDirectory) and set Keycloak.AdCaCertificatePath."
+                }
+                Write-Host "    LDAPS now serves a certificate from '$($dcCert.Issuer)'"
             }
 
             $chain = [Security.Cryptography.X509Certificates.X509Chain]::new()

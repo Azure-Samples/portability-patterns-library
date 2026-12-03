@@ -161,8 +161,9 @@ if ($signedIn) {
                 Invoke-AzureCheck 'Kubernetes version' {
                     $kubernetes = Resolve-OmsKubernetesVersion -SubscriptionId $s.SubscriptionId -ResourceGroup $s.ResourceGroup `
                         -ClusterName $s.ClusterName -CustomLocationId $customLocation.id -KubernetesVersion $s.KubernetesVersion
-                    if ($kubernetes.Offered) { Add-Result Azure 'Kubernetes version' PASS "$($kubernetes.Version) ($($kubernetes.Reason))" }
-                    else { Add-Result Azure 'Kubernetes version' FAIL "the instance doesn't offer $($kubernetes.Version); it offers $($kubernetes.Ready -join ', '). Change KubernetesVersion in the Cluster settings, or leave it empty" }
+                    if (-not $kubernetes.Offered) { Add-Result Azure 'Kubernetes version' FAIL "the instance doesn't offer $($kubernetes.Version); it offers $($kubernetes.Ready -join ', '). Change KubernetesVersion in the Cluster settings, or leave it empty" }
+                    elseif ($kubernetes.Tested) { Add-Result Azure 'Kubernetes version' PASS "$($kubernetes.Version) ($($kubernetes.Reason))" }
+                    else { Add-Result Azure 'Kubernetes version' WARN "$($kubernetes.Version) ($($kubernetes.Reason)); this sample wasn't tested on it" }
                 }
             }
         }
