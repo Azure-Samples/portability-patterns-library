@@ -1,0 +1,83 @@
+{
+  "clients": [
+    {
+      "clientId": "workload-shared",
+      "name": "Orders API and order processor workload",
+      "description": "One client for the API and the processor, used in place of workload-api and workload-processor when keycloak.ps1 runs with -SharedWorkloadIdentity. It holds what both need.",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "clientAuthenticatorType": "federated-jwt",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "attributes": {
+        "jwt.credential.issuer": "kubernetes",
+        "jwt.credential.sub": "system:serviceaccount:${WORKLOAD_NAMESPACE}:shared",
+        "access.token.lifespan": "900"
+      },
+      "protocolMappers": [
+        {
+          "name": "rabbitmq-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "rabbitmq",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "rabbitmq-permissions",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "rabbitmq_scopes",
+            "claim.value": "rabbitmq.write:*/amq.default rabbitmq.read:*/orders",
+            "jsonType.label": "String",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "inventory-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "oms-inventory",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "inventory-roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": {
+            "usermodel.clientRoleMapping.clientId": "oms-inventory",
+            "claim.name": "roles",
+            "multivalued": "true",
+            "jsonType.label": "String",
+            "access.token.claim": "true"
+          }
+        }
+      ],
+      "defaultClientScopes": [
+        "service_account",
+        "basic"
+      ],
+      "optionalClientScopes": []
+    }
+  ],
+  "users": [
+    {
+      "username": "service-account-workload-shared",
+      "enabled": true,
+      "serviceAccountClientId": "workload-shared",
+      "clientRoles": {
+        "oms-inventory": [
+          "Inventory.Read",
+          "Inventory.Restock",
+          "Inventory.Reserve"
+        ]
+      }
+    }
+  ]
+}

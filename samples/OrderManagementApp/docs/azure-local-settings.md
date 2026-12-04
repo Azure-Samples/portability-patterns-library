@@ -15,6 +15,7 @@ every `<...>` placeholder. Leave the other values as they are. Git ignores `sett
 | `Common.RegistryName` | A new, globally unique name for the container registry the scripts create: 5–50 lowercase letters and digits |
 | `Common.ApplicationNamespace` | The Kubernetes namespace the app runs in. Every step uses this one value: leave `oms-azurelocal` or choose your own. |
 | `Common.Availability` | `high` (the default): RabbitMQ, PostgreSQL, Keycloak's database and the object store are replicated across three workers, and the databases are backed up, with operators. `standard`: one copy of each, no operators, no backups; it needs fewer resources, but a service is down while its pod restarts and a lost volume loses its data. Pick it before the first deployment: changing it later doesn't move the data. |
+| `Common.SharedWorkloadIdentity` | `false` (the default): each service has its own Keycloak client. `true`: the API and the processor share one service account and one client, with the permissions of both; see [One identity for the API and the processor](./authentication.md#one-identity-for-the-api-and-the-processor-optional). |
 | `Images.Registry` | The same name followed by `.azurecr.io` |
 | `Cluster.Location` | Your Azure Local instance's region, for example `eastus`: `az resource list -g <its resource group> --resource-type Microsoft.AzureStackHCI/clusters --query [].location -o tsv` |
 

@@ -11,6 +11,15 @@
     After `rad deploy` it runs the database setup job as the database administrator, which creates
     each service's least-privilege database user, and applies the network policies.
 
+    -SharedWorkloadIdentity, off by default, runs the API and the processor as one service account,
+    'shared', with the one managed identity <IdentityPrefix>-shared that provision-infra.ps1
+    -SharedWorkloadIdentity created, instead of their own. That identity is granted what each of
+    them needs: Service Bus send and receive, Blob Storage, their SQL rights (one database user with
+    both services' rights) and, through configure-app-identity.ps1 -SharedWorkloadIdentity, their
+    inventory roles. So either service can do what the other can: fewer identities to manage, less
+    least privilege. The inventory service keeps its own identity. Run all three scripts with the
+    same setting, or set Common.SharedWorkloadIdentity in scripts/settings.json.
+
     Three different things are called a "resource group" here. They are not interchangeable:
 
       * -ResourceGroup          The AZURE resource group created by provision-infra.ps1, holding
@@ -76,6 +85,9 @@ param(
 
     [string]$IdentityPrefix = 'id-oms',
     [string[]]$WorkloadNames = @('api', 'processor', 'inventory'),
+    # The API and the processor share one managed identity and service account instead of one each.
+    # Off by default; see the description.
+    [switch]$SharedWorkloadIdentity,
     [string]$DatabaseAdminServiceAccountName = 'dbsetup',
 
     # A RADIUS resource group, not an Azure one. Holds the Radius Environment, Recipe Pack and
@@ -141,6 +153,7 @@ if (-not $ImageTag) {
 . (Join-Path $repoRoot 'scripts/lib/cluster.ps1')
 . (Join-Path $repoRoot 'scripts/lib/database.ps1')
 . (Join-Path $repoRoot 'scripts/lib/azure.ps1')
+. (Join-Path $repoRoot 'scripts/lib/shared-identity.ps1')
 if (-not $AppInfraResourceGroup) { $AppInfraResourceGroup = $ResourceGroup }
 Push-Location $repoRoot
 
@@ -293,16 +306,31 @@ try {
         if (-not $imageDigests[$worker]) { throw "No image oms/${worker}:$ImageTag in $Registry. Build it: run this again without -SkipImageBuild." }
     }
 
-    # Each service's own managed identity, and the database administrator's.
+    # Each service's own managed identity, or the one it shares, and the database administrator's.
     Write-Host "==> Reading the services' managed identities from '$ResourceGroup'" -ForegroundColor Cyan
+    $identityOf = @{}
+    foreach ($name in $WorkloadNames) {
+        $identityOf[$name] = if ($SharedWorkloadIdentity -and $name -in $OmsSharedWorkloadNames) { $OmsSharedServiceAccountName } else { $name }
+    }
     $identities = @{}
-    foreach ($name in @($WorkloadNames) + 'db-admin') {
+    foreach ($name in @($identityOf.Values | Select-Object -Unique) + 'db-admin') {
         $identity = Invoke-OmsAzShow @('identity', 'show', '--resource-group', $ResourceGroup, '--name', "$IdentityPrefix-$name", '--output', 'json')
-        if (-not $identity) { throw "Managed identity '$IdentityPrefix-$name' not found in '$ResourceGroup'. Run scripts/infra/azure/provision-infra.ps1." }
+        if (-not $identity) { throw "Managed identity '$IdentityPrefix-$name' not found in '$ResourceGroup'. Run scripts/infra/azure/provision-infra.ps1$(if ($SharedWorkloadIdentity) { ' -SharedWorkloadIdentity' })." }
         $identities[$name] = $identity | ConvertFrom-Json
     }
+    # By service: the identity it signs in as.
+    $serviceIdentities = @{}
+    foreach ($name in $WorkloadNames) { $serviceIdentities[$name] = $identities[$identityOf[$name]] }
+    # The Recipe creates a service account, annotated with its identity, for each service that runs as
+    # its own; the shared one is the platform's.
+    $serviceAccountNames = Get-OmsServiceAccountNames $SharedWorkloadIdentity
     $workloadClientIds = @{}
-    foreach ($name in $WorkloadNames) { $workloadClientIds[$name] = $identities[$name].clientId }
+    foreach ($name in $WorkloadNames) {
+        if (-not $serviceAccountNames.ContainsKey($name)) { $workloadClientIds[$name] = $serviceIdentities[$name].clientId }
+    }
+    if ($SharedWorkloadIdentity -and -not (Test-OmsResource $KubeContext $AppNamespace 'serviceaccount' $OmsSharedServiceAccountName)) {
+        throw "No service account '$OmsSharedServiceAccountName' in '$AppNamespace' for the shared identity. Run scripts/infra/azure/provision-infra.ps1 -SharedWorkloadIdentity."
+    }
     $applicationInsightsId = Invoke-Checked 'az resource list (Application Insights)' {
         az resource list --resource-group $ResourceGroup --resource-type Microsoft.Insights/components --query '[0].id' --output tsv
     }
@@ -387,9 +415,10 @@ try {
         registry                            = $Registry
         tag                                 = $ImageTag
         workloadClientIds                   = $workloadClientIds
-        queueSenderPrincipalIds             = @($identities['api'].principalId)
-        queueReceiverPrincipalIds           = @($identities['processor'].principalId)
-        storageContributorPrincipalIds      = @($identities['processor'].principalId)
+        serviceAccountNames                 = $serviceAccountNames
+        queueSenderPrincipalIds             = @($serviceIdentities['api'].principalId)
+        queueReceiverPrincipalIds           = @($serviceIdentities['processor'].principalId)
+        storageContributorPrincipalIds      = @($serviceIdentities['processor'].principalId)
         databaseAdministratorPrincipalId    = $identities['db-admin'].principalId
         databaseAdministratorClientId       = $identities['db-admin'].clientId
         databaseAdministratorName           = $identities['db-admin'].name
@@ -547,7 +576,8 @@ try {
     $plainPassword = $null; $plainPostgresPassword = $null
 
     # As the database administrator (Entra), create the schemas and a database user for each
-    # service's managed identity, with only the rights it needs.
+    # service's managed identity, with only the rights it needs. Services sharing an identity share
+    # one user, with the rights of both.
     $sql = (Get-OmsRadiusResource -Type 'Radius.Data/sqlServerDatabases' -Name 'ordersdb' -Workspace $WorkspaceName -Group $RadiusGroup).properties
     $postgres = (Get-OmsRadiusResource -Type 'Radius.Data/postgreSqlDatabases' -Name 'inventorydb' -Workspace $WorkspaceName -Group $RadiusGroup).properties
     Invoke-OmsDatabaseSetup -KubeContext $KubeContext -Namespace $AppNamespace `
@@ -558,14 +588,14 @@ try {
             CONNECTION_SQL_HOST         = $sql.host
             CONNECTION_SQL_PORT         = $sql.port
             CONNECTION_SQL_DATABASE     = $sql.database
-            SQL_API_CLIENT_ID           = $identities['api'].clientId
-            SQL_PROCESSOR_CLIENT_ID     = $identities['processor'].clientId
+            SQL_API_CLIENT_ID           = $serviceIdentities['api'].clientId
+            SQL_PROCESSOR_CLIENT_ID     = $serviceIdentities['processor'].clientId
             CONNECTION_INVENTORYDB_HOST     = $postgres.host
             CONNECTION_INVENTORYDB_PORT     = $postgres.port
             CONNECTION_INVENTORYDB_DATABASE = $postgres.database
             CONNECTION_INVENTORYDB_TLS      = 'required'
             POSTGRES_ADMIN_USERNAME     = $identities['db-admin'].name
-            INVENTORY_OBJECT_ID         = $identities['inventory'].principalId
+            INVENTORY_OBJECT_ID         = $serviceIdentities['inventory'].principalId
         }
 
     Set-OmsNetworkPolicy -KubeContext $KubeContext -Namespace $AppNamespace -IngressNamespace $IngressNamespace `

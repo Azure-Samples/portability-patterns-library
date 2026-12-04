@@ -12,7 +12,8 @@
 //   * A user-assigned managed identity per service, each with a federated identity credential (FIC)
 //     trusting the cluster's OIDC issuer for that service's Kubernetes service account. This is what
 //     lets each service reach exactly the Azure services it needs without any secret. A further
-//     identity is the database administrator, used only by the database setup job.
+//     identity is the database administrator, used only by the database setup job. With
+//     sharedWorkloadIdentity, the API and the processor share one identity and one service account.
 //   * Log Analytics and Application Insights, with local authentication off, and alert rules.
 //
 // This is deliberately separate from the application deployment: it changes rarely, and it needs
@@ -48,6 +49,24 @@ param workloadNames array = [
   'processor'
   'inventory'
 ]
+
+@description('''
+Run the services in sharedWorkloadNames as one service account, sharedWorkloadIdentityName, with
+one shared identity (<identityPrefix>-<sharedWorkloadIdentityName>) and one federated credential,
+instead of one each. Off by default. The shared identity holds what each of those services needs, so
+each of them can do what the others can: fewer identities, less least privilege. The deploy script
+grants it those rights; run it with the same setting (-SharedWorkloadIdentity).
+''')
+param sharedWorkloadIdentity bool = false
+
+@description('Services that share one identity when sharedWorkloadIdentity is on. Each must be in workloadNames.')
+param sharedWorkloadNames array = [
+  'api'
+  'processor'
+]
+
+@description('Name of the shared identity, after identityPrefix, and of the service account those services run as.')
+param sharedWorkloadIdentityName string = 'shared'
 
 @description('Service account the database setup job runs as.')
 param databaseAdminServiceAccountName string = 'dbsetup'
@@ -185,6 +204,8 @@ module platform 'platform-resources.bicep' = {
     registryName: registryName
     identityPrefix: identityPrefix
     workloadNames: workloadNames
+    sharedWorkloadNames: sharedWorkloadIdentity ? sharedWorkloadNames : []
+    sharedWorkloadIdentityName: sharedWorkloadIdentityName
     databaseAdminServiceAccountName: databaseAdminServiceAccountName
     alertEmail: alertEmail
     radiusIdentityName: radiusIdentityName
@@ -221,7 +242,7 @@ output clusterName string = platform.outputs.clusterName
 @description('OIDC issuer URL of the cluster, which the federated identity credential trusts.')
 output oidcIssuerUrl string = platform.outputs.oidcIssuerUrl
 
-@description('Each service\'s identity: name, clientId and principalId. The Azure Recipe Pack takes them by service name.')
+@description('Each workload identity: name, clientId, principalId, and the services that use it. The Azure Recipe Pack takes them by service name.')
 output workloadIdentities array = platform.outputs.workloadIdentities
 
 @description('The database-administrator identity, the Entra administrator of the SQL and PostgreSQL servers.')
