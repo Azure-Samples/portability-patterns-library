@@ -12,7 +12,8 @@
       oms-spa        SPA app registration: redirect URIs -SpaOrigins, permission to the API scope
       oms-inventory  Inventory service registration: identifier URI api://<appId>, application roles
                      Inventory.Read, Inventory.Reserve and Inventory.Restock, granted to the
-                     managed identities of the services that call it
+                     managed identities of the services that call it (with -SharedWorkloadIdentity,
+                     all three to the identity the API and the processor share)
       assignments    Orders.Create, Orders.Read and Inventory.Manage for the signed-in user, plus any
                      groups in -ReaderGroupIds / -WriterGroupIds / -InventoryAdminGroupIds
 
@@ -44,6 +45,9 @@ param(
     [Parameter(Mandatory = $true)][string]$ResourceGroup,
     [string]$IdentityPrefix = 'id-oms',
     [hashtable]$InventoryCallerRoles = @{ api = @('Inventory.Read', 'Inventory.Restock'); processor = @('Inventory.Reserve') },
+    # The API and the processor share one managed identity (provision-infra.ps1
+    # -SharedWorkloadIdentity), which then gets the inventory roles of both. Off by default.
+    [switch]$SharedWorkloadIdentity,
     [switch]$SkipSignedInUserAssignment,
     [string]$ServiceManagementReference,
 
@@ -53,6 +57,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+. (Join-Path $repoRoot 'scripts/lib/shared-identity.ps1')
 $graph = 'https://graph.microsoft.com/v1.0'
 
 # HTTPS only. Plain http is allowed for localhost alone, as Entra itself permits.
@@ -120,12 +125,17 @@ try {
     $assignments += @($InventoryAdminGroupIds | ForEach-Object { @{ principalId = $_; role = 'Inventory.Manage' } })
 
     # Services call the inventory service with their own managed identity, so each identity gets only
-    # the application roles it needs.
-    $inventoryAssignments = @()
+    # the application roles it needs. A shared identity gets the roles of every service that uses it.
+    $rolesByIdentity = [ordered]@{}
     foreach ($service in $InventoryCallerRoles.Keys) {
-        $principalId = az identity show --resource-group $ResourceGroup --name "$IdentityPrefix-$service" --query principalId --output tsv
-        if ($LASTEXITCODE -ne 0 -or -not $principalId) { throw "Managed identity '$IdentityPrefix-$service' not found in '$ResourceGroup'. Deploy infra/azure/platform.bicep first." }
-        $inventoryAssignments += @($InventoryCallerRoles[$service] | ForEach-Object { @{ principalId = $principalId; role = $_ } })
+        $identityName = if ($SharedWorkloadIdentity -and $service -in $OmsSharedWorkloadNames) { $OmsSharedServiceAccountName } else { $service }
+        $rolesByIdentity[$identityName] = @($rolesByIdentity[$identityName]) + @($InventoryCallerRoles[$service]) | Where-Object { $_ } | Select-Object -Unique
+    }
+    $inventoryAssignments = @()
+    foreach ($identityName in $rolesByIdentity.Keys) {
+        $principalId = az identity show --resource-group $ResourceGroup --name "$IdentityPrefix-$identityName" --query principalId --output tsv
+        if ($LASTEXITCODE -ne 0 -or -not $principalId) { throw "Managed identity '$IdentityPrefix-$identityName' not found in '$ResourceGroup'. Deploy infra/azure/platform.bicep first$(if ($SharedWorkloadIdentity) { ', with sharedWorkloadIdentity' })." }
+        $inventoryAssignments += @($rolesByIdentity[$identityName] | ForEach-Object { @{ principalId = $principalId; role = $_ } })
     }
 
     $parameters = [ordered]@{

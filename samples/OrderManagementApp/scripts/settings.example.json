@@ -6,7 +6,8 @@
       "ResourceGroup": "bcd-infra",
       "ClusterName": "bcd-aks",
       "KubeContext": "bcd-aks",
-      "WorkspaceName": "oms-azure"
+      "WorkspaceName": "oms-azure",
+      "SharedWorkloadIdentity": false
     },
     "Cluster": {
       "RegistryName": "<globally-unique-acr-name>",
@@ -33,7 +34,8 @@
       "KubeContext": "bcd-aksarc",
       "RegistryName": "<acr-name>",
       "ApplicationNamespace": "oms-azurelocal",
-      "Availability": "high"
+      "Availability": "high",
+      "SharedWorkloadIdentity": false
     },
     "Cluster": {
       "Location": "<azure-local-instance-region>",

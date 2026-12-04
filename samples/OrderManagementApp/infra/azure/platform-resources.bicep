@@ -15,6 +15,12 @@ param identityPrefix string
 @description('Services that get their own identity. Each runs as a service account of the same name.')
 param workloadNames array
 
+@description('Services that instead share one identity and run as one service account. Empty: none.')
+param sharedWorkloadNames array
+
+@description('Name of that identity, after identityPrefix, and of the service account.')
+param sharedWorkloadIdentityName string
+
 @description('Service account the database setup job runs as.')
 param databaseAdminServiceAccountName string
 
@@ -399,9 +405,15 @@ resource nodeOsUpgradeSchedule 'Microsoft.ContainerService/managedClusters/maint
 
 // One identity per service, so each gets only the access it needs, plus one for the database setup
 // job, which is the Entra administrator of the SQL and PostgreSQL servers and creates each service's
-// least-privilege database user.
+// least-privilege database user. Services in sharedWorkloadNames share one identity instead, for
+// one service account they all run as; it gets what each of them needs.
+var ownIdentityNames = filter(workloadNames, name => !contains(sharedWorkloadNames, name))
+var workloadIdentityGroups = concat(
+  map(ownIdentityNames, name => { name: name, services: [ name ] }),
+  empty(sharedWorkloadNames) ? [] : [ { name: sharedWorkloadIdentityName, services: sharedWorkloadNames } ]
+)
 var identities = concat(
-  map(workloadNames, name => { name: name, serviceAccount: name }),
+  map(workloadIdentityGroups, group => { name: group.name, serviceAccount: group.name }),
   [ { name: 'db-admin', serviceAccount: databaseAdminServiceAccountName } ]
 )
 
@@ -454,9 +466,9 @@ resource applicationInsights 'Microsoft.Insights/components@2020-02-02' = {
 
 var monitoringMetricsPublisherRoleId = '3913510d-42f4-4e42-8a64-420c390055eb'
 
-resource telemetryPublishers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (name, i) in workloadNames: {
+resource telemetryPublishers 'Microsoft.Authorization/roleAssignments@2022-04-01' = [for (group, i) in workloadIdentityGroups: {
   scope: applicationInsights
-  name: guid(applicationInsights.id, name, monitoringMetricsPublisherRoleId)
+  name: guid(applicationInsights.id, group.name, monitoringMetricsPublisherRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', monitoringMetricsPublisherRoleId)
     principalId: managedIdentities[i].properties.principalId
@@ -621,14 +633,15 @@ output registryLoginServer string = registry.properties.loginServer
 output registryName string = registry.name
 output clusterName string = cluster.name
 output oidcIssuerUrl string = cluster.properties.oidcIssuerProfile.issuerURL
-output workloadIdentities array = [for (name, i) in workloadNames: {
-  name: name
+output workloadIdentities array = [for (group, i) in workloadIdentityGroups: {
+  name: group.name
+  services: group.services
   clientId: managedIdentities[i].properties.clientId
   principalId: managedIdentities[i].properties.principalId
 }]
-output databaseAdminClientId string = managedIdentities[length(workloadNames)].properties.clientId
-output databaseAdminPrincipalId string = managedIdentities[length(workloadNames)].properties.principalId
-output databaseAdminName string = managedIdentities[length(workloadNames)].name
+output databaseAdminClientId string = managedIdentities[length(workloadIdentityGroups)].properties.clientId
+output databaseAdminPrincipalId string = managedIdentities[length(workloadIdentityGroups)].properties.principalId
+output databaseAdminName string = managedIdentities[length(workloadIdentityGroups)].name
 output applicationInsightsConnectionString string = applicationInsights.properties.ConnectionString
 output alertActionGroupId string = alertActionGroup.id
 output radiusIdentityClientId string = radiusIdentity.properties.clientId
