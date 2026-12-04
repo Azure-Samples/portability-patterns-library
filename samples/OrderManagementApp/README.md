@@ -89,14 +89,16 @@ All commands run from this folder, `samples/OrderManagementApp`.
   Azure except azd. It must use the site's DNS, so it resolves the Active Directory domain.
   Microsoft recommends managing AKS on Azure Local from such a
   [client machine](https://learn.microsoft.com/azure/aks-hybrid-edge/local/aks-create-clusters-cli#install-the-azure-cli-extension)
-  rather than from the nodes.
+  rather than from the nodes. A machine off the site network can go through Azure Arc instead; see
+  [A management machine off the site network](./docs/azure-local-settings.md#a-management-machine-off-the-site-network).
 - Free addresses on the site network for the AKS cluster: its control plane, a pool for the nodes and a
   small range for the load balancer.
 - The site's Active Directory, and a domain administrator: `up.ps1` asks for one to add the app's
-  groups and a bind account for Keycloak, over PowerShell remoting from the management machine. See
+  groups and a bind account for Keycloak, over PowerShell remoting from the management machine, or
+  through Azure Arc if the domain controller is an Arc-enabled server. See
   [Connect your Active Directory](./docs/authentication.md#connect-your-active-directory).
 - Contributor and User Access Administrator on the subscription, and the right to create groups in
-  Entra ID (or an existing group for the cluster's administrators).
+  Entra ID (or an existing group for the cluster's administrators, `Cluster.AdminGroupObjectId`).
 
 ## Run the app locally
 

@@ -26,10 +26,14 @@
     The controller's network settings and DNS forwarders are left untouched and the directory
     service is not restarted: LDAP is told to reload its certificate instead.
 
-    The script talks to the controller in one of two ways:
+    The script talks to the controller in one of three ways:
       -ComputerName  PowerShell remoting (WinRM), from the site's management machine or any machine
                      that reaches the controller, or 'localhost' on the controller itself. This is
                      the usual way: it needs no access to the machine that hosts the controller.
+      -ComputerName with -ArcMachineName
+                     Azure Arc run commands on a controller that is an Arc-enabled server, for a
+                     machine with no network path to the site. Each command runs on the controller
+                     as the domain administrator; -ComputerName then only names it.
       -VmName        PowerShell Direct, from the Hyper-V host that runs the controller as a VM, for
                      a controller with no network path from your machine.
     If you'd rather not run it, make the same objects with the Active Directory PowerShell module
@@ -50,6 +54,10 @@
 .PARAMETER ComputerName
     Name of the domain controller, reached over PowerShell remoting. Use 'localhost' when this runs
     on the controller itself.
+
+.PARAMETER ArcMachineName
+    The domain controller's Azure Arc machine, to reach it through Arc run commands instead of
+    PowerShell remoting. Needs -ArcMachineResourceGroup; the subscription is the one az has selected.
 
 .PARAMETER DomainName
     The controller's Active Directory domain, such as contoso.local. The script stops if the
@@ -79,12 +87,19 @@
 .EXAMPLE
     # Elevated, on the Hyper-V host that runs the domain controller VM.
     ./scripts/infra/azurelocal/ad-setup.ps1 -VmName <vm name> -DomainName contoso.local -KubeContext my-aksarc
+
+.EXAMPLE
+    # From a machine with no path to the site network, through the controller's Arc machine.
+    ./scripts/infra/azurelocal/ad-setup.ps1 -ComputerName dc01.contoso.local -DomainName contoso.local `
+        -ArcMachineName dc01 -ArcMachineResourceGroup site-rg -KubeContext my-aksarc
 #>
 [CmdletBinding(DefaultParameterSetName = 'Remoting')]
 param(
     [Parameter(Mandatory = $true, ParameterSetName = 'Direct')][string]$VmName,
     # The aliases are the Keycloak settings' names, which setup-platform.ps1 passes.
     [Parameter(Mandatory = $true, ParameterSetName = 'Remoting')][Alias('AdServer')][string]$ComputerName,
+    [Parameter(ParameterSetName = 'Remoting')][string]$ArcMachineName,
+    [Parameter(ParameterSetName = 'Remoting')][string]$ArcMachineResourceGroup,
     [Parameter(Mandatory = $true)][Alias('AdDomain')][string]$DomainName,
     [Alias('AdOuName')][string]$OuName = 'OMS',
 
@@ -107,6 +122,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
+. (Join-Path $repoRoot 'scripts/lib/common.ps1')
 . (Join-Path $repoRoot 'scripts/lib/secrets.ps1')
 Push-Location $repoRoot
 
@@ -140,6 +156,103 @@ function New-DirectoryPassword {
     return -join $chars
 }
 
+# Runs the script block on the controller as an Azure Arc run command, signed in as the domain
+# administrator, and returns its result through JSON. The script block and its arguments go as a
+# protected parameter, compressed to keep the command line short; Azure never returns protected
+# values or the run-as password, and the run command is deleted afterwards. Windows PowerShell runs
+# it, as it does a remote session.
+function Invoke-ArcGuest {
+    param(
+        [Parameter(Mandatory = $true)][pscredential]$Credential,
+        [Parameter(Mandatory = $true)][scriptblock]$ScriptBlock,
+        [object[]]$ArgumentList = @()
+    )
+
+    $arguments = @(foreach ($argument in $ArgumentList) {
+            if ($argument -is [pscredential]) {
+                @{ credential = @{ user = $argument.UserName; password = $argument.GetNetworkCredential().Password } }
+            }
+            else { @{ value = $argument } }
+        })
+    $json = @{ script = $ScriptBlock.ToString(); arguments = $arguments } | ConvertTo-Json -Depth 6 -Compress
+    $buffer = [IO.MemoryStream]::new()
+    $gzip = [IO.Compression.GZipStream]::new($buffer, [IO.Compression.CompressionLevel]::Optimal)
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+    $gzip.Write($bytes, 0, $bytes.Length)
+    $gzip.Dispose()
+    $payload = [Convert]::ToBase64String($buffer.ToArray())
+
+    $runner = @'
+param([string]$Payload)
+$ErrorActionPreference = 'Stop'
+$compressed = New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(, [Convert]::FromBase64String($Payload))), [IO.Compression.CompressionMode]::Decompress)
+$reader = New-Object IO.StreamReader($compressed, [Text.Encoding]::UTF8)
+$request = $reader.ReadToEnd() | ConvertFrom-Json
+$reader.Dispose()
+$arguments = @(foreach ($argument in @($request.arguments)) {
+    if ($argument.credential) {
+        New-Object Management.Automation.PSCredential($argument.credential.user, (ConvertTo-SecureString $argument.credential.password -AsPlainText -Force))
+    }
+    else { , $argument.value }
+})
+$result = & ([scriptblock]::Create($request.script)) @arguments
+'OMS-RESULT:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $result -Depth 6 -Compress)))
+'@
+
+    $machine = "/subscriptions/{subscriptionId}/resourceGroups/$ArcMachineResourceGroup/providers/Microsoft.HybridCompute/machines/$ArcMachineName"
+    $location = Invoke-Checked "reading Arc machine '$ArcMachineName'" {
+        az rest --method get --url $machine --url-parameters 'api-version=2024-07-10' --query location --output tsv
+    }
+    $name = "oms-ad-setup-$(Get-Date -Format 'yyyyMMddHHmmss')"
+    $runCommand = "$machine/runCommands/$name"
+    $body = @{
+        location   = $location
+        properties = @{
+            source              = @{ script = $runner }
+            protectedParameters = @(@{ name = 'Payload'; value = $payload })
+            runAsUser           = $Credential.UserName
+            runAsPassword       = $Credential.GetNetworkCredential().Password
+            asyncExecution      = $false
+            timeoutInSeconds    = 1800
+        }
+    }
+    $bodyFile = New-TemporaryFile
+    try {
+        Set-Content -Path $bodyFile -Value ($body | ConvertTo-Json -Depth 6 -Compress) -Encoding utf8NoBOM
+        Invoke-Checked "creating run command '$name' on '$ArcMachineName'" {
+            az rest --method put --url $runCommand --url-parameters 'api-version=2024-07-10' `
+                --headers 'Content-Type=application/json' --body "@$bodyFile" --output none
+        }
+        Remove-Item $bodyFile -Force
+
+        $deadline = (Get-Date).AddMinutes(35)
+        do {
+            Start-Sleep -Seconds 10
+            $state = Invoke-Checked "reading run command '$name'" {
+                az rest --method get --url $runCommand --url-parameters 'api-version=2024-07-10' '$expand=instanceView' --output json
+            } | ConvertFrom-Json
+            $view = $state.properties.instanceView
+        } while ($view.executionState -notin 'Succeeded', 'Failed', 'TimedOut', 'Canceled' -and
+            $state.properties.provisioningState -ne 'Failed' -and (Get-Date) -lt $deadline)
+
+        $resultLine = $null
+        foreach ($line in @("$($view.output)" -split "`r?`n")) {
+            if ($line.StartsWith('OMS-RESULT:')) { $resultLine = $line }
+            elseif ($line.Trim()) { Write-Host $line }
+        }
+        if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0 -or -not $resultLine) {
+            $why = @("$($view.error)".Trim(), "$($state.properties.instanceView.executionMessage)".Trim()) | Where-Object { $_ } | Select-Object -First 1
+            if (-not $why) { $why = "the run command ended $($view.executionState), provisioning $($state.properties.provisioningState)" }
+            throw $why
+        }
+        [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($resultLine.Substring('OMS-RESULT:'.Length))) | ConvertFrom-Json
+    }
+    finally {
+        Remove-Item $bodyFile -Force -ErrorAction SilentlyContinue
+        az rest --method delete --url $runCommand --url-parameters 'api-version=2024-07-10' --output none 2>$null
+    }
+}
+
 function Invoke-Guest {
     param(
         [Parameter(Mandatory = $true)][pscredential]$Credential,
@@ -147,6 +260,7 @@ function Invoke-Guest {
         [object[]]$ArgumentList = @()
     )
 
+    if ($ArcMachineName) { return Invoke-ArcGuest -Credential $Credential -ScriptBlock $ScriptBlock -ArgumentList $ArgumentList }
     $connection = if ($ComputerName) { @{ ComputerName = $ComputerName } } else { @{ VMName = $VmName } }
     # A machine outside the site's domain: its default sign-in falls back to NTLM, which remoting
     # allows only to TrustedHosts. Kerberos authenticates both ends, so it needs no TrustedHosts,
@@ -198,7 +312,11 @@ try {
 
     $computer = if ($IsWindows) { Get-CimInstance -ClassName Win32_ComputerSystem }
     $script:inSiteDomain = $computer -and $computer.PartOfDomain -and $computer.Domain -eq $DomainName
-    $how = if (-not $ComputerName) { 'over PowerShell Direct' }
+    if ($ArcMachineName -and -not $ArcMachineResourceGroup) {
+        throw "Set ArcMachineResourceGroup, the resource group of Arc machine '$ArcMachineName'."
+    }
+    $how = if ($ArcMachineName) { "through Azure Arc run commands on '$ArcMachineName'" }
+    elseif (-not $ComputerName) { 'over PowerShell Direct' }
     elseif ($script:inSiteDomain) { 'over PowerShell remoting' }
     else { "over PowerShell remoting with Kerberos (this machine isn't in '$DomainName')" }
 
@@ -235,7 +353,7 @@ try {
         catch {
             $message = "Could not run commands on '$target' as '$($domainCredential.UserName)': $($_.Exception.Message)"
             if ($prompted -and $attempt -lt 3) { Write-Host "    $message`n    Check the user name and password, and enter them again." -ForegroundColor Yellow; continue }
-            $hint = if ($ComputerName -and -not $script:inSiteDomain) {
+            $hint = if ($ComputerName -and -not $ArcMachineName -and -not $script:inSiteDomain) {
                 " Kerberos from outside the domain needs the controller's full DNS name (not an IP address), the user as user@$DomainName, and the domain's KDC (port 88) reachable from here."
             }
             throw "$message$hint"

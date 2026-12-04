@@ -15,7 +15,13 @@
 
     Cluster credentials are fetched with --admin into ~/.kube/config: they authenticate with a
     client certificate directly against the API server, which keeps working with no Azure
-    connectivity.
+    connectivity. With -ClusterAccess ClusterConnect, for a machine with no path to the site
+    network, they aren't: the other scripts reach the cluster through Azure Arc cluster connect, and
+    the script prints how to fetch them on a machine on the site network.
+
+    -AdminGroupObjectId makes an existing Entra group the cluster's admin group, for a tenant where
+    you can't create or change groups, such as one you're a guest in. Without it, the template
+    creates the group -AdminGroupName and adds you to it.
 
     -WhatIf runs an Azure what-if of the template instead of deploying it, and changes nothing.
     What-if doesn't cover the Entra group; it reports it as not supported.
@@ -87,6 +93,9 @@ param(
     [string]$KubernetesVersion,
 
     [string]$AdminGroupName = 'azurelocal-aks-admins',
+    # An existing Entra group to make the admin group instead; Entra is then left alone. Put
+    # yourself in it before running this.
+    [string]$AdminGroupObjectId,
 
     # Free addresses the Arc load balancer hands out on the site network, outside the node pool,
     # as <first>-<last>. The app's ingress takes the first.
@@ -97,7 +106,12 @@ param(
     [string]$SshPublicKeyPath = (Join-Path $HOME '.ssh/id_rsa.pub'),
 
     # The kubeconfig context the cluster's admin credentials are written to.
-    [Parameter(Mandatory = $true)][string]$KubeContext
+    [Parameter(Mandatory = $true)][string]$KubeContext,
+
+    # How the other scripts reach the cluster: 'Direct' with the admin credentials written here, or
+    # 'ClusterConnect' through Azure (scripts/lib/cluster-connect.ps1), which writes none here.
+    [ValidateSet('Direct', 'ClusterConnect')]
+    [string]$ClusterAccess = 'Direct'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -168,13 +182,16 @@ try {
     if (-not $kubernetes.Tested) { Write-Warning "This sample wasn't tested on Kubernetes $KubernetesVersion." }
 
     # The template finds the admin group by its uniqueName. A group created outside Bicep has none,
-    # so it is given one once; uniqueName can't be changed afterwards.
+    # so it is given one once; uniqueName can't be changed afterwards. A group given by object ID
+    # isn't looked up or changed.
     # Query parameters go through --url-parameters: az.cmd hands the URL to cmd.exe, which splits it at '&'.
-    $group = @((Invoke-Checked "looking up Entra group '$AdminGroupName'" {
-                az rest --method get --url 'https://graph.microsoft.com/v1.0/groups' `
-                    --url-parameters "`$filter=displayName eq '$AdminGroupName'" '$select=id,uniqueName' `
-                    --query value --output json
-            }) | ConvertFrom-Json) | Select-Object -First 1
+    $group = if (-not $AdminGroupObjectId) {
+        @((Invoke-Checked "looking up Entra group '$AdminGroupName'" {
+                    az rest --method get --url 'https://graph.microsoft.com/v1.0/groups' `
+                        --url-parameters "`$filter=displayName eq '$AdminGroupName'" '$select=id,uniqueName' `
+                        --query value --output json
+                }) | ConvertFrom-Json) | Select-Object -First 1
+    }
     if ($group -and -not $group.uniqueName -and $PSCmdlet.ShouldProcess($AdminGroupName, 'Set uniqueName so Bicep manages the group')) {
         Write-Host "==> Adopting existing Entra group '$AdminGroupName'" -ForegroundColor Cyan
         $bodyFile = New-TemporaryFile
@@ -198,7 +215,7 @@ try {
     $sshPublicKey = if (Test-Path $SshPublicKeyPath) { (Get-Content $SshPublicKeyPath -Raw).Trim() } else { '<generated>' }
     # The signed-in user joins the cluster's admin group; a service principal is added to it by hand.
     $accountType = Invoke-Checked 'az account show' { az account show --query user.type --output tsv }
-    $signedInUserId = if ($accountType -eq 'user') { Invoke-Checked 'az ad signed-in-user show' { az ad signed-in-user show --query id --output tsv } }
+    $signedInUserId = if ($accountType -eq 'user' -and -not $AdminGroupObjectId) { Invoke-Checked 'az ad signed-in-user show' { az ad signed-in-user show --query id --output tsv } }
 
     # A parameters file keeps az.cmd and cmd.exe away from values such as switch names with
     # parentheses, and carries the arrays.
@@ -227,6 +244,7 @@ try {
         sshPublicKey                   = $sshPublicKey
         adminGroupName                 = $AdminGroupName
         adminGroupMemberIds            = @($signedInUserId | Where-Object { $_ })
+        adminGroupObjectId             = "$AdminGroupObjectId"
         loadBalancerName               = $LoadBalancerName
         loadBalancerAddresses          = $LoadBalancerAddresses
     }
@@ -259,21 +277,30 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'az deployment sub create failed.' }
     $registryLoginServer = ($outputsJson | ConvertFrom-Json).registryLoginServer.value
 
-    Write-Host "==> Fetching admin credentials as context '$KubeContext'" -ForegroundColor Cyan
     $kubeconfigFile = Join-Path $HOME '.kube/config'
-    Invoke-Checked 'az aksarc get-credentials' {
-        az aksarc get-credentials --name $ClusterName --resource-group $ResourceGroup `
-            --admin --context $KubeContext --file $kubeconfigFile --overwrite-existing
+    $getCredentials = "az aksarc get-credentials --name $ClusterName --resource-group $ResourceGroup --admin --context $KubeContext"
+    if ($ClusterAccess -eq 'Direct') {
+        Write-Host "==> Fetching admin credentials as context '$KubeContext'" -ForegroundColor Cyan
+        Invoke-Checked 'az aksarc get-credentials' {
+            az aksarc get-credentials --name $ClusterName --resource-group $ResourceGroup `
+                --admin --context $KubeContext --file $kubeconfigFile --overwrite-existing
+        }
+        # The admin certificate's key: owner-only.
+        if ($IsLinux -or $IsMacOS) { [IO.File]::SetUnixFileMode($kubeconfigFile, 'UserRead, UserWrite') }
     }
-    # The admin certificate's key: owner-only.
-    if ($IsLinux -or $IsMacOS) { [IO.File]::SetUnixFileMode($kubeconfigFile, 'UserRead, UserWrite') }
 
     Write-Host "`n================ Platform ready ================" -ForegroundColor Green
     Write-Host "Resource group   : $ResourceGroup"
     Write-Host "Registry         : $registryLoginServer (Premium, data endpoint enabled)"
     Write-Host "Cluster          : $ClusterName (API $ControlPlaneIp)"
     Write-Host "Load balancer    : $LoadBalancerAddresses"
-    Write-Host "Credentials      : $kubeconfigFile, context $KubeContext (admin certificate, works offline)"
+    if ($ClusterAccess -eq 'Direct') {
+        Write-Host "Credentials      : $kubeconfigFile, context $KubeContext (admin certificate, works offline)"
+    }
+    else {
+        Write-Host "Credentials      : none here; the setup scripts reach the cluster through Azure Arc cluster connect"
+        Write-Host "                   To manage it without Azure, on a machine on the site network: $getCredentials"
+    }
 
     Write-Host "`nNext steps, if you run the steps one by one (up.ps1 and setup-platform.ps1 go on by themselves):" -ForegroundColor Yellow
     Write-Host "  1. ./scripts/infra/azurelocal/import-images.ps1 -Mode Mirror -Registry $registryLoginServer"

@@ -13,7 +13,8 @@
     scripts/settings.json, as for the scripts it runs.
 
     On Azure Local, run it from a management machine that can sign in to Azure and reach the site
-    network.
+    network, or, with ClusterAccess 'ClusterConnect', from any machine that can sign in to Azure;
+    see docs/azure-local-settings.md.
 
     On Azure Local, once the cluster exists it asks for a domain administrator of the site's Active
     Directory, to add the app's OU, groups and Keycloak's bind account (the ActiveDirectory step).

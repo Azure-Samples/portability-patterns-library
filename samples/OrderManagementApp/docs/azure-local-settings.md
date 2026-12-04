@@ -63,6 +63,20 @@ free, and the three ranges must not overlap.
 Otherwise leave the last two empty: the ActiveDirectory step creates the account and hands the CA to
 the cluster.
 
+## A management machine off the site network
+
+By default the scripts reach the cluster's API server and the domain controller over the site
+network, so you run them from a machine on it. From a machine that can't reach the site network,
+set these instead:
+
+| Setting | What to put |
+|---|---|
+| `Common.ClusterAccess` | `ClusterConnect`: for each run, kubectl, helm and rad reach the cluster through Azure Arc cluster connect, signed in as you. The run adds the cluster's context to `~/.kube/config` and puts the file back afterwards. Leave `Direct` on a machine on the site network. Cluster connect needs Azure: with the site disconnected, manage the cluster from the site network with its admin credentials, which `provision-infra.ps1` prints how to fetch. |
+| `Cluster.AdminGroupObjectId` | Cluster connect signs you in with Entra ID, so you must be in the cluster's admin group. Leave it empty and the scripts create the group `azurelocal-aks-admins` and add you. If you can't create groups in the tenant, for example as a guest, ask its administrator for a security group with you in it, and put its object ID here. |
+| `ActiveDirectory.ArcMachineName`, `ActiveDirectory.ArcMachineResourceGroup` | If your domain controller is an Azure Arc-enabled server: its machine name and resource group. The ActiveDirectory step then runs its commands on the controller as Arc run commands, signed in as the domain administrator, instead of over PowerShell remoting. Otherwise prepare the directory yourself and use `-Skip ActiveDirectory`. |
+
+The app and Keycloak are on the site network too, so open them from a machine there.
+
 ## Check before you deploy
 
 ```powershell

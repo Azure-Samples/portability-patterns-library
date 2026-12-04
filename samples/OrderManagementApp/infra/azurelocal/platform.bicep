@@ -115,6 +115,13 @@ param adminGroupName string = 'azurelocal-aks-admins'
 @description('Object IDs added to the admin group, typically the person deploying. Existing members are kept.')
 param adminGroupMemberIds array = []
 
+@description('''
+Object ID of an existing Entra security group to make the cluster's admin group instead, for a tenant
+where you can't create or change groups. The template then leaves Entra alone, and adminGroupName and
+adminGroupMemberIds are ignored.
+''')
+param adminGroupObjectId string = ''
+
 @description('Name of the Arc load balancer.')
 param loadBalancerName string = 'bcd-lb'
 
@@ -152,7 +159,7 @@ var effectiveVmSwitchName = empty(vmSwitchName) ? switchSourceLogicalNetwork.pro
 
 // Entra objects. A group created outside Bicep is adopted by setting its uniqueName once; see
 // https://learn.microsoft.com/graph/templates/bicep/how-to-reference-existing-resources
-resource adminGroup 'Microsoft.Graph/groups@v1.0' = {
+resource adminGroup 'Microsoft.Graph/groups@v1.0' = if (empty(adminGroupObjectId)) {
   uniqueName: adminGroupName
   displayName: adminGroupName
   description: 'Cluster administrators of the AKS Arc cluster ${clusterName} while the site is connected.'
@@ -164,6 +171,9 @@ resource adminGroup 'Microsoft.Graph/groups@v1.0' = {
     relationshipSemantics: 'append'
   }
 }
+
+#disable-next-line BCP318
+var effectiveAdminGroupId = empty(adminGroupObjectId) ? adminGroup.id : adminGroupObjectId
 
 // Microsoft's "Kubernetes Runtime RP" app. The Arc load balancer extension needs its object ID in
 // this tenant to grant it access.
@@ -202,7 +212,7 @@ module platform 'platform-resources.bicep' = {
     kubernetesVersion: kubernetesVersion
     sshPublicKey: sshPublicKey
     adminGroupObjectIds: [
-      adminGroup.id
+      effectiveAdminGroupId
     ]
     loadBalancerName: loadBalancerName
     loadBalancerAddresses: loadBalancerAddresses
@@ -221,4 +231,4 @@ output registryLoginServer string = platform.outputs.registryLoginServer
 output registryName string = platform.outputs.registryName
 output clusterName string = platform.outputs.clusterName
 output logicalNetworkId string = platform.outputs.logicalNetworkId
-output adminGroupId string = adminGroup.id
+output adminGroupId string = effectiveAdminGroupId
