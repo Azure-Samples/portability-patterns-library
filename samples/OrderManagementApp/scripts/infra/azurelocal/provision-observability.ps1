@@ -63,7 +63,7 @@ param(
     [string]$SiteCaSecretName = 'oms-site-ca',
     # The site CA's ClusterIssuer, from provision-ingress.ps1. Issues the collector's certificate.
     [string]$CertificateIssuer = 'site-ca',
-    [string]$IngressClassName = 'nginx',
+    [string]$IngressClassName = 'traefik',
 
     [string]$CollectorChartVersion = '0.178.0',
     [string]$PrometheusStackChartVersion = '92.14.1',

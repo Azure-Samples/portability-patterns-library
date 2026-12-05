@@ -158,7 +158,7 @@ param oauthClientId string
 param serviceAccountName string = '{resource}'
 
 @description('Ingress class that publishes the application\'s routes on the site network.')
-param ingressClassName string = 'nginx'
+param ingressClassName string = 'traefik'
 
 @description('TLS Secret in the application namespace that the routes serve.')
 param ingressTlsSecretName string = ''

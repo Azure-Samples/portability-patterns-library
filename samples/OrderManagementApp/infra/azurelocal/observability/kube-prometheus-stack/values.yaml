@@ -196,12 +196,10 @@ grafana:
   # site and keeps the app's own host-less rule intact.
   ingress:
     enabled: true
-    ingressClassName: nginx
+    ingressClassName: traefik
     path: /grafana
     pathType: Prefix
     hosts: []
-    annotations:
-      nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
 
   # Keycloak's client secret, from the Secret provision-observability.ps1 copies from the identity
   # namespace. An environment variable, so it never appears in grafana.ini or the chart values.

@@ -57,9 +57,8 @@ ghcr.io/radius-project/kube-recipes/secrets:0.61.0             radius-project/ku
 quay.io/keycloak/keycloak:26.8.1                               keycloak/keycloak:26.8.1
 docker.io/adorsys/keycloak-config-cli:6.5.1-26.5.5             adorsys/keycloak-config-cli:6.5.1-26.5.5
 
-# Ingress, see infra/azurelocal/ingress-nginx.
-registry.k8s.io/ingress-nginx/controller:v1.15.1               ingress-nginx/controller:v1.15.1
-registry.k8s.io/ingress-nginx/kube-webhook-certgen:v1.6.9      ingress-nginx/kube-webhook-certgen:v1.6.9
+# Ingress, see infra/azurelocal/ingress-nginx/values.yaml (Traefik). The tag is the appVersion of the chart version provision-ingress.ps1 pins.
+docker.io/library/traefik:v3.8.0                               traefik:v3.8.0
 
 # Observability, see infra/azurelocal/observability. The tags are the defaults of the chart versions
 # provision-observability.ps1 pins; a new chart version needs its tags here too.
