@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
     Gives applications on the Azure Local cluster an HTTPS address on the site network: an Arc
-    NGINX ingress controller on the Arc load balancer, and a TLS certificate from a site CA that
+    Traefik ingress controller on the Arc load balancer, and a TLS certificate from a site CA that
     cert-manager renews in the cluster.
 
 .DESCRIPTION
@@ -11,7 +11,7 @@
 
       1. The Arc load balancer (MetalLB, ARP mode) comes from infra/azurelocal/platform.bicep, with
          its address range outside the AKS logical network pool.
-      2. Installs the ingress-nginx controller from the connected registry, so it keeps serving if
+      2. Installs the Traefik controller from the connected registry, so it keeps serving if
          Azure is unreachable. The load balancer gives it the first free address of its range and
          later runs keep that address; pass -IngressIp to choose one. The Helm values are in
          infra/azurelocal/ingress-nginx/values.yaml; this script sets only the site values.
@@ -23,6 +23,8 @@
       4. Requests a TLS certificate for the ingress address and any -HostNames from that issuer, into
          Secret -TlsSecretName in the application namespace. cert-manager renews it 30 days before
          it expires, with no link to Azure, and the ingress serves the new one without a restart.
+         It also makes that Secret Traefik's default certificate (a TLSStore named 'default'), for
+         clients that send no server name, such as https://<ip>.
          Browsers need HTTPS: MSAL.js only runs in a secure context.
 
     The site CA stands in for the organisation's PKI. To use yours, put an intermediate CA it
@@ -33,7 +35,7 @@
     everywhere. Idempotent.
 
     Prerequisites: scripts/infra/azurelocal/provision-infra.ps1 (load balancer),
-    scripts/infra/azurelocal/import-images.ps1 (ingress-nginx images in the cloud registry) and
+    scripts/infra/azurelocal/import-images.ps1 (the Traefik image in the cloud registry) and
     scripts/infra/azurelocal/connected-registry.ps1 (which syncs them into the cluster).
 
 .EXAMPLE
@@ -46,11 +48,10 @@ param(
     [string]$IngressIp,
     # DNS names the site gives the ingress address, if any. The certificate always covers the address.
     [string[]]$HostNames = @(),
-    [string]$IngressNamespace = 'ingress-nginx',
-    [string]$IngressClassName = 'nginx',
-    [string]$ChartVersion = '4.15.1',
-    [string]$ControllerTag = 'v1.15.1',
-    [string]$WebhookCertgenTag = 'v1.6.9',
+    [string]$IngressNamespace = 'traefik',
+    [string]$IngressClassName = 'traefik',
+    [string]$ChartVersion = '43.1.0',
+    [string]$ControllerTag = 'v3.8.0',
     # The connected registry's address. Empty reads it from the pull secret connected-registry.ps1 wrote.
     [string]$PullRegistry,
     [string]$PullSecretName = 'azurelocal-registry',
@@ -94,25 +95,22 @@ try {
     # 1. Ingress controller, pulled from the connected registry
     # ------------------------------------------------------------------------------------------
     $where = if ($IngressIp) { "on $IngressIp" } else { 'on the first free load balancer address' }
-    Write-Host "==> Installing ingress-nginx $ChartVersion $where" -ForegroundColor Cyan
-    Invoke-Checked 'helm repo add' { helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx --force-update | Out-Null }
+    Write-Host "==> Installing Traefik $ChartVersion $where" -ForegroundColor Cyan
+    Invoke-Checked 'helm repo add' { helm repo add traefik https://traefik.github.io/charts --force-update | Out-Null }
     # infra/azurelocal/ingress-nginx/values.yaml holds the settings; only the site values are set here.
     $values = Join-Path $repoRoot 'infra/azurelocal/ingress-nginx/values.yaml'
     $siteValues = @(
         '--set', "imagePullSecrets[0].name=$PullSecretName",
-        '--set', "controller.image.registry=$PullRegistry",
-        '--set', "controller.image.tag=$ControllerTag",
-        '--set', "controller.ingressClassResource.name=$IngressClassName",
-        '--set', "controller.extraArgs.default-ssl-certificate=$ApplicationNamespace/$TlsSecretName",
-        '--set', "controller.admissionWebhooks.patch.image.registry=$PullRegistry",
-        '--set', "controller.admissionWebhooks.patch.image.tag=$WebhookCertgenTag"
+        '--set', "image.registry=$PullRegistry",
+        '--set', "image.tag=$ControllerTag",
+        '--set', "ingressClass.name=$IngressClassName"
     )
     # MetalLB refuses a Service that also sets spec.loadBalancerIP, so a chosen address goes in its annotation.
-    if ($IngressIp) { $siteValues += '--set', "controller.service.annotations.metallb\.io/loadBalancerIPs=$IngressIp" }
-    # Kubelet retries the pull until the connected registry has the images, hence the long wait.
+    if ($IngressIp) { $siteValues += '--set', "service.annotations.metallb\.io/loadBalancerIPs=$IngressIp" }
+    # Kubelet retries the pull until the connected registry has the image, hence the long wait.
     # helm --wait also waits for the LoadBalancer Service to get its address.
-    Invoke-Checked 'helm upgrade --install ingress-nginx' {
-        helm upgrade --install ingress-nginx ingress-nginx/ingress-nginx --version $ChartVersion `
+    Invoke-Checked 'helm upgrade --install traefik' {
+        helm upgrade --install traefik traefik/traefik --version $ChartVersion `
             --namespace $IngressNamespace --create-namespace --kube-context $KubeContext `
             --values $values @siteValues --wait --timeout 20m
     }
@@ -212,6 +210,19 @@ spec:
     if ($LASTEXITCODE -ne 0) { throw "Creating the Certificate '$ApplicationNamespace/$TlsSecretName' failed." }
     Wait-OmsCertificate $KubeContext $ApplicationNamespace $TlsSecretName
 
+    # Browsers send no server name for https://<ip>, so Traefik presents this certificate to them.
+    # A TLSStore reads its Secret from its own namespace, hence the application's.
+    @"
+apiVersion: traefik.io/v1alpha1
+kind: TLSStore
+metadata:
+  name: default
+  namespace: $ApplicationNamespace
+spec:
+  defaultCertificate:
+    secretName: $TlsSecretName
+"@ | kubectl apply --context $KubeContext -f - | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Creating the TLSStore '$ApplicationNamespace/default' failed." }
     # The site CA's certificate (public), for the app's pods and jobs to verify the servers it
     # signs, such as PostgreSQL.
     Set-OmsSecret -KubeContext $KubeContext -Namespace $ApplicationNamespace -Name $SiteCaSecretName -Data @{ 'ca.crt' = $caCertPem }

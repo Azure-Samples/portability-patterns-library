@@ -70,7 +70,7 @@ param(
     [string]$ApplicationNamespace = 'oms-azurelocal',
     # Namespaces that pull from the connected registry, besides the application's: the platform's.
     # With -Availability high, the operators' namespaces too.
-    [string[]]$PullSecretNamespaces = @('identity', 'radius-system', 'ingress-nginx', 'observability', 'object-store'),
+    [string[]]$PullSecretNamespaces = @('identity', 'radius-system', 'traefik', 'observability', 'object-store'),
     [ValidateSet('high', 'standard')]
     [string]$Availability = 'high',
 
@@ -84,7 +84,7 @@ param(
         'cloudnative-pg/plugin-barman-cloud', 'cloudnative-pg/plugin-barman-cloud-sidecar',
         'rabbitmq/cluster-operator', 'rabbitmq/messaging-topology-operator', 'chrislusf/seaweedfs',
         'jetstack/cert-manager-csi-driver', 'jetstack/csi-node-driver-registrar', 'jetstack/livenessprobe',
-        'ingress-nginx/controller', 'ingress-nginx/kube-webhook-certgen',
+        'traefik',
         'otel/opentelemetry-collector-contrib', 'grafana/loki', 'grafana/tempo', 'grafana/grafana', 'kiwigrid/k8s-sidecar',
         'prometheus/prometheus', 'prometheus/alertmanager', 'prometheus/node-exporter',
         'prometheus-operator/prometheus-operator', 'prometheus-operator/prometheus-config-reloader',

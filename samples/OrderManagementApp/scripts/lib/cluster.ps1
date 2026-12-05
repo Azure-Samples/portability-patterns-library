@@ -13,7 +13,7 @@ function Get-OmsPullRegistry([string]$KubeContext, [string]$Namespace, [string]$
 
 # The address the Arc load balancer gave a Service, by default the ingress controller's. Nothing when
 # the Service doesn't exist or has no address yet; throws when the cluster can't be read.
-function Get-OmsIngressAddress([string]$KubeContext, [string]$Namespace = 'ingress-nginx', [string]$ServiceName = 'ingress-nginx-controller') {
+function Get-OmsIngressAddress([string]$KubeContext, [string]$Namespace = 'traefik', [string]$ServiceName = 'traefik') {
     $address = kubectl get service $ServiceName --namespace $Namespace --context $KubeContext --ignore-not-found `
         --output 'jsonpath={.status.loadBalancer.ingress[0].ip}'
     if ($LASTEXITCODE -ne 0) { throw "Reading Service '$Namespace/$ServiceName' failed." }

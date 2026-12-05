@@ -50,7 +50,7 @@ flowchart LR
 | How the app authenticates to services | Entra Workload ID (no secrets) | Kubernetes service account tokens exchanged with Keycloak, for the queue and the inventory service; per-service database logins and object store keys generated on site |
 | Monitoring | Application Insights | Prometheus, Grafana, Loki and Tempo in the cluster |
 | Images and Recipes | Azure Container Registry | ACR connected registry inside the cluster |
-| HTTPS address | Managed NGINX ingress (app routing add-on) on a public IP, `<label>.<region>.cloudapp.azure.com`, certificate from Let's Encrypt or a CA kept in the cluster | NGINX ingress on an address from the Arc load balancer on the site network, certificate from a site CA, renewed by cert-manager in the cluster |
+| HTTPS address | Managed NGINX ingress (app routing add-on) on a public IP, `<label>.<region>.cloudapp.azure.com`, certificate from Let's Encrypt or a CA kept in the cluster | Traefik ingress on an address from the Arc load balancer on the site network, certificate from a site CA, renewed by cert-manager in the cluster |
 
 Each service runs as its own identity with least privilege, and calls between services and to the
 backing services use TLS. The Azure Local column runs nothing in Azure at runtime. That is what lets

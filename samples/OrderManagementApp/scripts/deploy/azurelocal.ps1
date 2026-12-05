@@ -136,8 +136,8 @@ param(
 
     # Ingress from scripts/infra/azurelocal/provision-ingress.ps1. Used when present; otherwise the app
     # is only reachable through kubectl port-forward.
-    [string]$IngressNamespace = 'ingress-nginx',
-    [string]$IngressClassName = 'nginx',
+    [string]$IngressNamespace = 'traefik',
+    [string]$IngressClassName = 'traefik',
     [string]$IngressTlsSecretName = 'oms-app-tls',
 
     [switch]$SkipImageBuild,
