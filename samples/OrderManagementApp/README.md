@@ -85,17 +85,18 @@ All commands run from this folder, `samples/OrderManagementApp`.
 - Free capacity on the instance for the AKS cluster: a control plane of 4 vCPUs and 6 GB and three
   workers of 4 vCPUs and 16 GB each (8 GB with `Availability` `standard`), plus about 120 GB of
   storage (80 GB with `standard`).
-- A management machine on the site network, not an Azure Local node, with the same tools as for
-  Azure except azd. It must use the site's DNS, so it resolves the Active Directory domain.
+- A management machine, not an Azure Local node, with the same tools as for Azure except azd.
   Microsoft recommends managing AKS on Azure Local from such a
   [client machine](https://learn.microsoft.com/azure/aks-hybrid-edge/local/aks-create-clusters-cli#install-the-azure-cli-extension)
-  rather than from the nodes. A machine off the site network can go through Azure Arc instead; see
-  [A management machine off the site network](./docs/azure-local-settings.md#a-management-machine-off-the-site-network).
+  rather than from the nodes. With the example settings it reaches the cluster through Azure Arc,
+  so it needs no path to the site network; see
+  [How the scripts reach the site](./docs/azure-local-settings.md#how-the-scripts-reach-the-site).
 - Free addresses on the site network for the AKS cluster: its control plane, a pool for the nodes and a
   small range for the load balancer.
 - The site's Active Directory, and a domain administrator: `up.ps1` asks for one to add the app's
-  groups and a bind account for Keycloak, over PowerShell remoting from the management machine, or
-  through Azure Arc if the domain controller is an Arc-enabled server. See
+  groups and a bind account for Keycloak, through Azure Arc if the domain controller is an
+  Arc-enabled server, or over PowerShell remoting from a management machine that reaches it and
+  uses the site's DNS. See
   [Connect your Active Directory](./docs/authentication.md#connect-your-active-directory).
 - Contributor and User Access Administrator on the subscription, and the right to create groups in
   Entra ID (or an existing group for the cluster's administrators, `Cluster.AdminGroupObjectId`).
@@ -181,9 +182,9 @@ says where to find each value. Then run:
 ```
 
 It checks the site, creates the AKS cluster and everything the app needs on it, and deploys the app.
-Open the address it prints and sign in with the account name, not `name@domain`, of an AD user in
-one of the app's groups, such as the sample user `oms-demo`. The first time, on a machine outside
-the domain, trust the site CA with the command it printed.
+From a machine on the site network, open the address it prints and sign in with the account name,
+not `name@domain`, of an AD user in one of the app's groups, such as the sample user `oms-demo`. The
+first time, on a machine outside the domain, trust the site CA with the command it printed.
 
 To deploy a new version later, run `./scripts/deploy.ps1 -Target AzureLocal`.
 

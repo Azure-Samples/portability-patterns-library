@@ -13,11 +13,11 @@
     Everything the application owns lives in one resource group, -ResourceGroup, separate from the
     resource group that holds the Azure Local instance and its custom location.
 
-    Cluster credentials are fetched with --admin into ~/.kube/config: they authenticate with a
-    client certificate directly against the API server, which keeps working with no Azure
-    connectivity. With -ClusterAccess ClusterConnect, for a machine with no path to the site
-    network, they aren't: the other scripts reach the cluster through Azure Arc cluster connect, and
-    the script prints how to fetch them on a machine on the site network.
+    With -ClusterAccess Direct, cluster credentials are fetched with --admin into ~/.kube/config:
+    they authenticate with a client certificate directly against the API server, which keeps
+    working with no Azure connectivity. With ClusterConnect, as setup-platform.ps1 passes from
+    settings.example.json, they aren't: the other scripts reach the cluster through Azure Arc
+    cluster connect, and the script prints how to fetch them on a machine on the site network.
 
     -AdminGroupObjectId makes an existing Entra group the cluster's admin group, for a tenant where
     you can't create or change groups, such as one you're a guest in. Without it, the template
@@ -299,7 +299,7 @@ try {
     }
     else {
         Write-Host "Credentials      : none here; the setup scripts reach the cluster through Azure Arc cluster connect"
-        Write-Host "                   To manage it without Azure, on a machine on the site network: $getCredentials"
+        Write-Host "                   To manage it from the site network, also without Azure: $getCredentials"
     }
 
     Write-Host "`nNext steps, if you run the steps one by one (up.ps1 and setup-platform.ps1 go on by themselves):" -ForegroundColor Yellow

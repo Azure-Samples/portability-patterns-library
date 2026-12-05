@@ -1,14 +1,14 @@
 # Shared by setup-platform.ps1, deploy.ps1 and preflight.ps1: how this machine reaches the Azure
-# Local cluster's API server, from the 'Common' ClusterAccess setting.
+# Local cluster's API server, from the 'Common' ClusterAccess setting. The setup runs while the site
+# is connected; the app keeps running without Azure afterwards.
 #
-#   Direct          The default. kubectl, helm and rad reach the API server on the site network with
-#                   the admin credentials provision-infra.ps1 writes, which keep working offline.
-#   ClusterConnect  For a management machine with no network path to the site. They reach it through
-#                   Azure Arc cluster connect instead: 'az connectedk8s proxy' runs in the background
-#                   for the length of the run, signed in as you with Entra ID, so you must be in the
-#                   cluster's admin group (Cluster.AdminGroupObjectId, or the group provision-infra.ps1
-#                   creates). It needs Azure: with the site disconnected, manage the cluster from the
-#                   site network with its admin credentials.
+#   ClusterConnect  As in settings.example.json, for a management machine anywhere. kubectl, helm
+#                   and rad reach the cluster through Azure Arc cluster connect: 'az connectedk8s
+#                   proxy' runs in the background for the length of the run, signed in as you with
+#                   Entra ID, so you must be in the cluster's admin group (Cluster.AdminGroupObjectId,
+#                   or the group provision-infra.ps1 creates).
+#   Direct          When the setting is missing. They reach the API server on the site network with
+#                   the admin credentials provision-infra.ps1 writes.
 
 # The target's ClusterAccess, 'Direct' unless set.
 function Get-OmsClusterAccess([hashtable]$Settings) {

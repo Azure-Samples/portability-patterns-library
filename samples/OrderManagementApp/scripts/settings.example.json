@@ -34,7 +34,7 @@
       "RegistryName": "<acr-name>",
       "ApplicationNamespace": "oms-azurelocal",
       "Availability": "high",
-      "ClusterAccess": "Direct"
+      "ClusterAccess": "ClusterConnect"
     },
     "Cluster": {
       "Location": "<azure-local-instance-region>",

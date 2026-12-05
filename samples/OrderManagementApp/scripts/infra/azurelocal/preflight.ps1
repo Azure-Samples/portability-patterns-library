@@ -389,10 +389,9 @@ try {
                 catch { Add-Result Directory 'Arc machine' FAIL $_.Exception.Message }
             }
         }
-        elseif ('ActiveDirectory' -notin $Skip -and $clusterConnect) {
-            Add-Result Directory 'Reaching the controller' FAIL "this machine isn't on the site network, so the ActiveDirectory step can't use PowerShell remoting: set ArcMachineName and ArcMachineResourceGroup in the ActiveDirectory settings to the controller's Arc machine, or prepare the directory yourself and -Skip ActiveDirectory"
-        }
         elseif ('ActiveDirectory' -notin $Skip) {
+            # With cluster connect, this machine may have no path to the site network at all.
+            $orArc = if ($clusterConnect) { " If this machine can't reach the site network, set ArcMachineName and ArcMachineResourceGroup in the ActiveDirectory settings to the controller's Arc machine instead." }
             $domain = if ($s.AdDomain -and $s.AdDomain -notlike '<*') { $s.AdDomain } else { ($s.AdServer -split '\.', 2)[1] }
             $local = try { [Net.Dns]::GetHostAddresses($s.AdServer) | Where-Object AddressFamily -eq 'InterNetwork' | Select-Object -First 1 } catch { $null }
             if (-not $local) {
@@ -400,7 +399,7 @@ try {
                     "This machine doesn't use the site's DNS ($dns resolves it). Point this machine's DNS at $dns, or, in an elevated PowerShell, send only the site's domain there: Add-DnsClientNrptRule -Namespace '.$domain' -NameServers $dns"
                 }
                 else { "Use a management machine that resolves the site's domain" }
-                Add-Result Directory 'PowerShell remoting (5985)' FAIL "this machine doesn't resolve $($s.AdServer), which the ActiveDirectory step connects to. $fix. Or prepare the directory yourself and -Skip ActiveDirectory"
+                Add-Result Directory 'PowerShell remoting (5985)' FAIL "this machine doesn't resolve $($s.AdServer), which the ActiveDirectory step connects to. $fix. Or prepare the directory yourself and -Skip ActiveDirectory$(if ($orArc) { ".$orArc" })"
             }
             elseif (Test-TcpPort $local.IPAddressToString 5985) {
                 Add-Result Directory 'PowerShell remoting (5985)' PASS "$($s.AdServer) -> $($local.IPAddressToString)"
@@ -423,7 +422,7 @@ try {
                     else { Add-Result Directory 'Kerberos (88)' FAIL "no answer on port 88 from any of the domain's KDCs ($($kdcs -join ', ')), which the ActiveDirectory step signs in through from outside the domain" }
                 }
             }
-            else { Add-Result Directory 'PowerShell remoting (5985)' FAIL "no answer from $($s.AdServer) ($($local.IPAddressToString)); the ActiveDirectory step connects to it over PowerShell remoting" }
+            else { Add-Result Directory 'PowerShell remoting (5985)' FAIL "no answer from $($s.AdServer) ($($local.IPAddressToString)); the ActiveDirectory step connects to it over PowerShell remoting$(if ($orArc) { ".$orArc" })" }
         }
     }
 

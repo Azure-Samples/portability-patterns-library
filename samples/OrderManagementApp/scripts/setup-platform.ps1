@@ -43,11 +43,11 @@
     Keycloak.AdBindUpn and Keycloak.AdCaCertificatePath instead: the Keycloak step then asks for the
     account's password.
 
-    On Azure Local, run it from a management machine that can sign in to Azure and reach the site
-    network: some steps use both. A machine with no path to the site network can set 'Common'
-    ClusterAccess to 'ClusterConnect', so the steps reach the cluster through Azure Arc cluster
-    connect, and ActiveDirectory.ArcMachineName, so the ActiveDirectory step reaches the domain
-    controller through Azure Arc; see docs/azure-local-settings.md.
+    On Azure Local, run it from a management machine that can sign in to Azure. The steps reach the
+    cluster through Azure Arc cluster connect with 'Common' ClusterAccess 'ClusterConnect', as in
+    settings.example.json, or over the site network with 'Direct'. The ActiveDirectory step reaches
+    the domain controller through Azure Arc with ActiveDirectory.ArcMachineName, or over PowerShell
+    remoting; see docs/azure-local-settings.md.
 
 .EXAMPLE
     ./scripts/setup-platform.ps1 -Target AzureLocal
