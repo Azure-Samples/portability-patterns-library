@@ -2,13 +2,18 @@
 # Local cluster's API server, from the 'Common' ClusterAccess setting. The setup runs while the site
 # is connected; the app keeps running without Azure afterwards.
 #
-#   ClusterConnect  As in settings.example.json, for a management machine anywhere. kubectl, helm
-#                   and rad reach the cluster through Azure Arc cluster connect: 'az connectedk8s
-#                   proxy' runs in the background for the length of the run, signed in as you with
-#                   Entra ID, so you must be in the cluster's admin group (Cluster.AdminGroupObjectId,
-#                   or the group provision-infra.ps1 creates).
+#   ClusterConnect  As in settings.example.json, for a management machine anywhere. For the length
+#                   of a run, kubectl, helm and rad reach the API server through a tunnel over Azure
+#                   Arc cluster connect, signed in with the cluster's admin credentials, which the
+#                   run fetches from Azure. Opening the tunnel signs you in with Entra ID, so you
+#                   must be in the cluster's admin group (Cluster.AdminGroupObjectId, or the group
+#                   provision-infra.ps1 creates).
 #   Direct          When the setting is missing. They reach the API server on the site network with
 #                   the admin credentials provision-infra.ps1 writes.
+#
+# Why a tunnel: cluster connect's own endpoint rejects any request that carries an 'api-version'
+# query parameter ("unsupported API version"), and every Radius API call carries one. A
+# 'kubectl port-forward' to the API server is a byte stream it passes on as it is.
 
 # The target's ClusterAccess, 'Direct' unless set.
 function Get-OmsClusterAccess([hashtable]$Settings) {
@@ -27,12 +32,15 @@ function Test-OmsLocalPortFree([int]$Port) {
     finally { $listener.Stop() }
 }
 
-# The proxy serves the API server on the port it's given and uses the one below it, or 47010, itself.
-function Get-OmsClusterConnectPort {
-    for ($port = 47011; $port -lt 47211; $port += 2) {
-        if ((Test-OmsLocalPortFree $port) -and (Test-OmsLocalPortFree ($port - 1))) { return $port }
+# Three free local ports: the cluster connect proxy serves on the second and uses the first itself;
+# the tunnel to the API server listens on the third.
+function Get-OmsClusterConnectPorts {
+    for ($port = 47010; $port -lt 47210; $port += 3) {
+        if ((Test-OmsLocalPortFree $port) -and (Test-OmsLocalPortFree ($port + 1)) -and (Test-OmsLocalPortFree ($port + 2))) {
+            return [pscustomobject]@{ Proxy = $port + 1; Tunnel = $port + 2 }
+        }
     }
-    throw 'No free pair of local ports between 47010 and 47210 for the cluster connect proxy.'
+    throw 'No three free local ports between 47010 and 47210 for cluster connect.'
 }
 
 # Puts back the kubeconfig Start-OmsClusterConnect copied. An empty copy means there was none. The
@@ -45,11 +53,10 @@ function Restore-OmsKubeconfig([string]$Kubeconfig, [string]$Backup) {
     Remove-Item $Backup -Force
 }
 
-# Starts the proxy and returns a handle for Stop-OmsClusterConnect. The Radius CLI this sample uses
-# (0.60) reads only ~/.kube/config, not KUBECONFIG, so the proxy writes its context there, as
-# <KubeContext>, and every '--context <KubeContext>' in the scripts goes through it. The file is
-# copied first and put back when the proxy stops; a copy that an interrupted run left is put back
-# before anything else. Run one at a time.
+# Opens the tunnel and returns a handle for Stop-OmsClusterConnect. The Radius CLI this sample uses
+# (0.60) reads only ~/.kube/config, not KUBECONFIG, so <KubeContext> goes there, with the admin
+# credentials and the tunnel's address. The file is copied first and put back when the tunnel
+# closes; a copy that an interrupted run left is put back before anything else. Run one at a time.
 function Start-OmsClusterConnect {
     param(
         [Parameter(Mandatory = $true)][string]$ClusterName,
@@ -60,10 +67,12 @@ function Start-OmsClusterConnect {
         [int]$TimeoutSeconds = 300
     )
 
-    if (-not (az extension list --query "[?name=='connectedk8s'].version" --output tsv)) {
-        Write-Host "==> Installing the 'connectedk8s' az CLI extension" -ForegroundColor Cyan
-        az extension add --name connectedk8s --only-show-errors
-        if ($LASTEXITCODE -ne 0) { throw "Installing the 'connectedk8s' az CLI extension failed." }
+    foreach ($extension in 'connectedk8s', 'aksarc') {
+        if (-not (az extension list --query "[?name=='$extension'].version" --output tsv)) {
+            Write-Host "==> Installing the '$extension' az CLI extension" -ForegroundColor Cyan
+            az extension add --name $extension --only-show-errors
+            if ($LASTEXITCODE -ne 0) { throw "Installing the '$extension' az CLI extension failed." }
+        }
     }
 
     # Cluster connect goes through the cluster's Arc agents, so an Offline cluster can't answer.
@@ -75,40 +84,45 @@ function Start-OmsClusterConnect {
         throw "Connected cluster '$ClusterName' is $connectivity in Azure, so cluster connect can't reach it. Connect the site to Azure, or manage the cluster from the site network."
     }
 
-    $port = Get-OmsClusterConnectPort
+    $ports = Get-OmsClusterConnectPorts
     $kubeconfig = Join-Path $HOME '.kube/config'
     $backup = "$kubeconfig.oms-cluster-connect"
     Restore-OmsKubeconfig $kubeconfig $backup
     New-Item -ItemType Directory -Force -Path (Split-Path $kubeconfig) | Out-Null
     if (Test-Path $kubeconfig) { Copy-Item $kubeconfig $backup } else { New-Item -ItemType File -Path $backup | Out-Null }
-    # It holds the admin credentials of any cluster in the file: owner-only.
-    if ($IsLinux -or $IsMacOS) { [IO.File]::SetUnixFileMode($backup, 'UserRead, UserWrite') }
 
     $directory = Join-Path ([IO.Path]::GetTempPath()) "oms-cluster-connect-$([guid]::NewGuid().ToString('N'))"
     New-Item -ItemType Directory -Path $directory | Out-Null
+    # The backup and the admin credentials: owner-only.
+    if ($IsLinux -or $IsMacOS) {
+        [IO.File]::SetUnixFileMode($backup, 'UserRead, UserWrite')
+        [IO.File]::SetUnixFileMode($directory, 'UserRead, UserWrite, UserExecute')
+    }
     $noInput = Join-Path $directory 'stdin'
     New-Item -ItemType File -Path $noInput | Out-Null
+    $arcKubeconfig = Join-Path $directory 'cluster-connect.kubeconfig'
+    $adminKubeconfig = Join-Path $directory 'admin.kubeconfig'
+    $arcContext = 'cluster-connect'
     $handle = [pscustomobject]@{
         Process            = $null
+        Tunnel             = $null
         Directory          = $directory
         Kubeconfig         = $kubeconfig
         Backup             = $backup
         KubeconfigVariable = $env:KUBECONFIG
     }
-    # kubectl and Helm read KUBECONFIG instead when it's set, so ~/.kube/config goes first in it.
-    if ($env:KUBECONFIG) { $env:KUBECONFIG = $kubeconfig + [IO.Path]::PathSeparator + $env:KUBECONFIG }
 
-    $arguments = @('connectedk8s', 'proxy', '--name', $ClusterName, '--resource-group', $ResourceGroup,
-        '--kube-context', $KubeContext, '--file', "`"$kubeconfig`"", '--port', $port, '--only-show-errors') + $subscriptionArguments
-
-    Write-Host "==> Opening Azure Arc cluster connect to '$ClusterName' as context '$KubeContext' (port $port)" -ForegroundColor Cyan
+    Write-Host "==> Opening a tunnel to '$ClusterName' through Azure Arc cluster connect, as context '$KubeContext'" -ForegroundColor Cyan
     # A finally rather than a catch, so stopping the script (Ctrl+C) cleans up too.
     $started = $false
     try {
         # stdin from an empty file, so az never waits for input.
-        $handle.Process = Start-Process -FilePath az -ArgumentList $arguments -NoNewWindow -PassThru `
+        $proxyArguments = @('connectedk8s', 'proxy', '--name', $ClusterName, '--resource-group', $ResourceGroup,
+            '--kube-context', $arcContext, '--file', "`"$arcKubeconfig`"", '--port', $ports.Proxy, '--only-show-errors') + $subscriptionArguments
+        $handle.Process = Start-Process -FilePath az -ArgumentList $proxyArguments -NoNewWindow -PassThru `
             -RedirectStandardInput $noInput -RedirectStandardOutput (Join-Path $directory 'proxy.log') `
             -RedirectStandardError (Join-Path $directory 'proxy-error.log')
+        $arc = @('--kubeconfig', $arcKubeconfig, '--context', $arcContext)
 
         $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
         while ($true) {
@@ -116,11 +130,8 @@ function Start-OmsClusterConnect {
                 $why = (Get-Content (Join-Path $directory 'proxy-error.log') -Raw -ErrorAction SilentlyContinue) -replace '\s+$', ''
                 throw "az connectedk8s proxy stopped: $why"
             }
-            # Once the proxy has written the context, its server is the proxy's port; until then a
-            # context of the same name may point at the site network.
-            $server = kubectl config view --kubeconfig $kubeconfig --output "jsonpath={.clusters[?(@.name=='$KubeContext')].cluster.server}" 2>$null
-            if ("$server".StartsWith("https://127.0.0.1:$port")) {
-                kubectl get --raw /readyz --context $KubeContext --request-timeout=15s 2>$null | Out-Null
+            if (Test-Path $arcKubeconfig) {
+                kubectl @arc get --raw /readyz --request-timeout=15s 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) { break }
             }
             if ((Get-Date) -gt $deadline) {
@@ -130,11 +141,64 @@ function Start-OmsClusterConnect {
             Start-Sleep -Seconds 3
         }
 
-        # Every setup step needs cluster-admin, so a missing role fails here rather than halfway.
-        $admin = kubectl auth can-i '*' '*' --all-namespaces --context $KubeContext 2>$null
-        if ($admin -ne 'yes') {
-            $who = az account show --query user.name --output tsv
-            throw "Cluster connect signs in as '$who', who isn't a cluster administrator of '$ClusterName'. Add yourself to the cluster's admin group (Cluster.AdminGroupObjectId in the settings)."
+        $who = az account show --query user.name --output tsv
+        if ((kubectl @arc auth can-i create pods/portforward --namespace kube-system 2>$null) -ne 'yes') {
+            throw "Cluster connect signs in as '$who', who may not open a tunnel to the API server of '$ClusterName'. Add yourself to the cluster's admin group (Cluster.AdminGroupObjectId in the settings)."
+        }
+        $apiServer = kubectl @arc get pods --namespace kube-system --selector component=kube-apiserver `
+            --field-selector status.phase=Running --output 'jsonpath={.items[0].metadata.name}'
+        if ($LASTEXITCODE -ne 0 -or -not $apiServer) { throw "No running API server pod (component=kube-apiserver) in kube-system of '$ClusterName'." }
+
+        # The admin credentials come from Azure, so they need no path to the site either. They name
+        # the API server by the control plane address, which its certificate is issued for.
+        az aksarc get-credentials --name $ClusterName --resource-group $ResourceGroup --admin --context $KubeContext `
+            --file $adminKubeconfig --overwrite-existing --only-show-errors @subscriptionArguments | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Fetching the admin credentials of '$ClusterName' (az aksarc get-credentials --admin) failed." }
+        $cluster = kubectl config view --kubeconfig $adminKubeconfig --output "jsonpath={.contexts[?(@.name=='$KubeContext')].context.cluster}"
+        $server = kubectl config view --kubeconfig $adminKubeconfig --output "jsonpath={.clusters[?(@.name=='$cluster')].cluster.server}"
+        if (-not $server) { throw "The admin credentials of '$ClusterName' have no context '$KubeContext'." }
+        kubectl config set-cluster $cluster --kubeconfig $adminKubeconfig --server "https://127.0.0.1:$($ports.Tunnel)" `
+            --tls-server-name ([uri]$server).Host | Out-Null
+
+        # The tunnel reopens if cluster connect drops it, and follows the API server pod if it moves.
+        $quoted = $arcKubeconfig.Replace("'", "''")
+        $tunnel = @"
+while (`$true) {
+    `$pod = kubectl --kubeconfig '$quoted' --context $arcContext get pods --namespace kube-system --selector component=kube-apiserver --field-selector status.phase=Running --output 'jsonpath={.items[0].metadata.name}'
+    if (`$pod) { kubectl --kubeconfig '$quoted' --context $arcContext port-forward --namespace kube-system "pod/`$pod" '$($ports.Tunnel):6443' }
+    Start-Sleep -Seconds 2
+}
+"@
+        $handle.Tunnel = Start-Process -FilePath (Get-Process -Id $PID).Path -NoNewWindow -PassThru `
+            -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($tunnel)) `
+            -RedirectStandardInput $noInput -RedirectStandardOutput (Join-Path $directory 'tunnel.log') `
+            -RedirectStandardError (Join-Path $directory 'tunnel-error.log')
+
+        # <KubeContext> from the admin credentials, merged over ~/.kube/config, which keeps its
+        # current context.
+        $current = if ((Get-Item $backup).Length) { kubectl config current-context --kubeconfig $backup 2>$null }
+        $sources = @($adminKubeconfig) + $(if ((Get-Item $backup).Length) { @($backup) } else { @() })
+        $variable = $env:KUBECONFIG
+        try {
+            $env:KUBECONFIG = $sources -join [IO.Path]::PathSeparator
+            $merged = kubectl config view --raw --flatten
+            if ($LASTEXITCODE -ne 0) { throw "Merging the admin credentials of '$ClusterName' into $kubeconfig failed." }
+        }
+        finally { $env:KUBECONFIG = $variable }
+        [IO.File]::WriteAllText($kubeconfig, ($merged -join "`n") + "`n")
+        if ($current) { kubectl config use-context $current --kubeconfig $kubeconfig | Out-Null }
+        # kubectl and Helm read KUBECONFIG instead when it's set, so ~/.kube/config goes first in it.
+        if ($env:KUBECONFIG) { $env:KUBECONFIG = $kubeconfig + [IO.Path]::PathSeparator + $env:KUBECONFIG }
+
+        while ($true) {
+            if ($handle.Tunnel.HasExited) { throw "The tunnel to the API server stopped: $(Get-Content (Join-Path $directory 'tunnel-error.log') -Raw -ErrorAction SilentlyContinue)".Trim() }
+            kubectl get --raw /readyz --context $KubeContext --request-timeout=15s 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { break }
+            if ((Get-Date) -gt $deadline) {
+                $log = @(Get-Content (Join-Path $directory 'tunnel-error.log') -Tail 5 -ErrorAction SilentlyContinue) -join ' '
+                throw "The API server didn't answer through the tunnel within $TimeoutSeconds seconds. $log".Trim()
+            }
+            Start-Sleep -Seconds 2
         }
         $started = $true
     }
@@ -146,18 +210,20 @@ function Start-OmsClusterConnect {
 
 function Stop-OmsClusterConnect($Handle) {
     if (-not $Handle) { return }
-    if ($Handle.Process -and -not $Handle.Process.HasExited) {
-        # az starts the proxy binary as a child process, which would otherwise keep the ports.
-        $Handle.Process.Kill($true)
-        $Handle.Process.WaitForExit(10000) | Out-Null
+    # Each starts children (the proxy binary, kubectl), which would otherwise keep the ports.
+    foreach ($process in $Handle.Tunnel, $Handle.Process) {
+        if ($process -and -not $process.HasExited) {
+            $process.Kill($true)
+            $process.WaitForExit(10000) | Out-Null
+        }
     }
     Restore-OmsKubeconfig $Handle.Kubeconfig $Handle.Backup
     $env:KUBECONFIG = $Handle.KubeconfigVariable
     Remove-Item $Handle.Directory -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# Opens cluster connect when the target's ClusterAccess is 'ClusterConnect', from its 'Common'
-# settings; returns nothing otherwise.
+# Opens the tunnel when the target's ClusterAccess is 'ClusterConnect', from its 'Common' settings;
+# returns nothing otherwise.
 function Start-OmsClusterAccess([hashtable]$Settings) {
     if ((Get-OmsClusterAccess $Settings) -ne 'ClusterConnect') { return }
     $common = $Settings['Common']

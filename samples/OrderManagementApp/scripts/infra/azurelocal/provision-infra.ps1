@@ -298,7 +298,7 @@ try {
         Write-Host "Credentials      : $kubeconfigFile, context $KubeContext (admin certificate, works offline)"
     }
     else {
-        Write-Host "Credentials      : none here; the setup scripts reach the cluster through Azure Arc cluster connect"
+        Write-Host "Credentials      : none here; each setup run fetches the admin credentials and reaches the cluster through Azure Arc cluster connect"
         Write-Host "                   To manage it from the site network, also without Azure: $getCredentials"
     }
 

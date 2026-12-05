@@ -315,7 +315,7 @@ try {
         try {
             $previousSubscription = Select-OmsSubscription $site
             $proxy = Start-OmsClusterAccess $site
-            Add-Result Cluster 'Cluster connect' PASS 'the API server answers through Azure, and you are a cluster administrator'
+            Add-Result Cluster 'Cluster connect' PASS 'the API server answers through the tunnel over Azure Arc, with the admin credentials'
         }
         catch { Add-Result Cluster 'Cluster connect' FAIL $_.Exception.Message }
     }
