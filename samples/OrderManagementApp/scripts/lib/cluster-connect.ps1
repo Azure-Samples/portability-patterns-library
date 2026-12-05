@@ -169,8 +169,9 @@ while (`$true) {
     Start-Sleep -Seconds 2
 }
 "@
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($tunnel))
         $handle.Tunnel = Start-Process -FilePath (Get-Process -Id $PID).Path -NoNewWindow -PassThru `
-            -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($tunnel)) `
+            -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded `
             -RedirectStandardInput $noInput -RedirectStandardOutput (Join-Path $directory 'tunnel.log') `
             -RedirectStandardError (Join-Path $directory 'tunnel-error.log')
 
