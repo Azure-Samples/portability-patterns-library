@@ -43,7 +43,7 @@ free, and the three ranges must not overlap.
 |---|---|
 | `Cluster.AddressPrefix` | The subnet, for example `10.0.1.0/24` |
 | `Cluster.Gateway` | The subnet's default gateway |
-| `Cluster.DnsServers` | Your Active Directory DNS servers, so the cluster can find the domain controller |
+| `Cluster.DnsServers` | Your Active Directory DNS servers, so the cluster can find the domain controller. They must also resolve your Azure Local instance's own name, which AKS reaches on port 55000 while it creates the nodes (for example `mycluster.contoso.local`). With Active Directory based Azure Local, the same DNS holds it. An instance deployed with local identity keeps it in its own DNS zone: add that name to your DNS, or forward its zone there. |
 | `Cluster.IpPoolStart`, `Cluster.IpPoolEnd` | A range for the cluster's VMs: at least one address per node, plus one spare for upgrades |
 | `Cluster.ControlPlaneIp` | One address outside that range, for the cluster's API |
 | `Cluster.LoadBalancerAddresses` | A small range, for example five addresses, as `<first>-<last>`. The app gets the first one, Keycloak the next. To choose them, set `Ingress.IngressIp` and `Keycloak.KeycloakIp`. |

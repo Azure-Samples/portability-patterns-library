@@ -187,18 +187,30 @@ function Invoke-ArcGuest {
     $runner = @'
 param([string]$Payload)
 $ErrorActionPreference = 'Stop'
-$compressed = New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(, [Convert]::FromBase64String($Payload))), [IO.Compression.CompressionMode]::Decompress)
-$reader = New-Object IO.StreamReader($compressed, [Text.Encoding]::UTF8)
-$request = $reader.ReadToEnd() | ConvertFrom-Json
-$reader.Dispose()
-$arguments = @(foreach ($argument in @($request.arguments)) {
-    if ($argument.credential) {
-        New-Object Management.Automation.PSCredential($argument.credential.user, (ConvertTo-SecureString $argument.credential.password -AsPlainText -Force))
-    }
-    else { , $argument.value }
-})
-$result = & ([scriptblock]::Create($request.script)) @arguments
-'OMS-RESULT:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $result -Depth 6 -Compress)))
+# A run-as process has no console, so anything that draws progress, such as loading the
+# ActiveDirectory module or Install-WindowsFeature, fails with "Access is denied" reading the
+# console buffer.
+$ProgressPreference = 'SilentlyContinue'
+$env:ADPS_LoadDefaultDrive = 0
+try {
+    $compressed = New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(, [Convert]::FromBase64String($Payload))), [IO.Compression.CompressionMode]::Decompress)
+    $reader = New-Object IO.StreamReader($compressed, [Text.Encoding]::UTF8)
+    $request = $reader.ReadToEnd() | ConvertFrom-Json
+    $reader.Dispose()
+    $arguments = @(foreach ($argument in @($request.arguments)) {
+        if ($argument.credential) {
+            New-Object Management.Automation.PSCredential($argument.credential.user, (ConvertTo-SecureString $argument.credential.password -AsPlainText -Force))
+        }
+        else { , $argument.value }
+    })
+    $result = & ([scriptblock]::Create($request.script)) @arguments
+    'OMS-RESULT:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $result -Depth 6 -Compress)))
+}
+catch {
+    # The run command reports only an exit code for a run-as user, so the reason goes to the output.
+    'OMS-ERROR:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($_.Exception.Message)"))
+    exit 1
+}
 '@
 
     $machine = "/subscriptions/{subscriptionId}/resourceGroups/$ArcMachineResourceGroup/providers/Microsoft.HybridCompute/machines/$ArcMachineName"
@@ -244,10 +256,13 @@ $result = & ([scriptblock]::Create($request.script)) @arguments
             $state.properties.provisioningState -ne 'Failed' -and (Get-Date) -lt $deadline)
 
         $resultLine = $null
+        $errorLine = $null
         foreach ($line in @("$($view.output)" -split "`r?`n")) {
             if ($line.StartsWith('OMS-RESULT:')) { $resultLine = $line }
+            elseif ($line.StartsWith('OMS-ERROR:')) { $errorLine = $line }
             elseif ($line.Trim()) { Write-Host $line }
         }
+        if ($errorLine) { throw [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($errorLine.Substring('OMS-ERROR:'.Length))) }
         if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0 -or -not $resultLine) {
             $why = @("$($view.error)".Trim(), "$($state.properties.instanceView.executionMessage)".Trim()) | Where-Object { $_ } | Select-Object -First 1
             if (-not $why) { $why = "the run command ended $($view.executionState), provisioning $($state.properties.provisioningState)" }
