@@ -204,11 +204,12 @@ try {
         else { , $argument.value }
     })
     $result = & ([scriptblock]::Create($request.script)) @arguments
-    'OMS-RESULT:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $result -Depth 6 -Compress)))
+    # Straight to stdout: PowerShell's own output wraps long lines when there is no console.
+    [Console]::Out.WriteLine('OMS-RESULT:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $result -Depth 6 -Compress))))
 }
 catch {
     # The run command reports only an exit code for a run-as user, so the reason goes to the output.
-    'OMS-ERROR:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($_.Exception.Message)"))
+    [Console]::Out.WriteLine('OMS-ERROR:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($_.Exception.Message)")))
     exit 1
 }
 '@
