@@ -11,7 +11,9 @@
     cluster credentials.
 
     Everything the application owns lives in one resource group, -ResourceGroup, separate from the
-    resource group that holds the Azure Local instance and its custom location.
+    resource group that holds the Azure Local instance and its custom location. The script creates
+    it when it doesn't exist, which takes rights on the subscription; in an existing one, Contributor
+    on it is enough.
 
     With -ClusterAccess Direct, cluster credentials are fetched with --admin into ~/.kube/config:
     they authenticate with a client certificate directly against the API server, which keeps
@@ -221,7 +223,6 @@ try {
     # parentheses, and carries the arrays.
     $parameters = [ordered]@{
         location                       = $Location
-        resourceGroupName              = $ResourceGroup
         registryName                   = $RegistryName
         azureLocalResourceGroup        = $AzureLocalResourceGroup
         customLocationName             = $CustomLocationName
@@ -262,19 +263,34 @@ try {
     $template = 'infra/azurelocal/platform.bicep'
     $deploymentName = 'oms-azurelocal-platform'
 
+    # The template deploys into the resource group, so Contributor on an existing one is enough.
+    # Only creating it takes rights on the subscription.
+    $groupExists = (Invoke-Checked 'az group exists' { az group exists --name $ResourceGroup }) -eq 'true'
+
     if (-not $PSCmdlet.ShouldProcess("$ResourceGroup ($template)", 'Deploy the Azure Local platform')) {
+        if (-not $groupExists) {
+            Write-Host "==> Resource group '$ResourceGroup' doesn't exist; setup creates it in $Location, then deploys $template into it. What-if needs the group, so it is skipped." -ForegroundColor Cyan
+            return
+        }
         Write-Host "==> What-if of $template" -ForegroundColor Cyan
-        Invoke-Checked 'az deployment sub what-if' {
-            az deployment sub what-if --name $deploymentName --location $Location `
+        Invoke-Checked 'az deployment group what-if' {
+            az deployment group what-if --name $deploymentName --resource-group $ResourceGroup `
                 --template-file $template --parameters "@$parametersFile" --result-format FullResourcePayloads
         }
         return
     }
 
-    Write-Host "==> Deploying $template (a new cluster takes 20-40 minutes)" -ForegroundColor Cyan
-    $outputsJson = az deployment sub create --name $deploymentName --location $Location `
+    if (-not $groupExists) {
+        Write-Host "==> Creating resource group '$ResourceGroup' in $Location" -ForegroundColor Cyan
+        Invoke-Checked 'az group create' {
+            az group create --name $ResourceGroup --location $Location --tags application=order-management managedBy=radius --output none
+        }
+    }
+
+    Write-Host "==> Deploying $template into '$ResourceGroup' (a new cluster takes 20-40 minutes)" -ForegroundColor Cyan
+    $outputsJson = az deployment group create --name $deploymentName --resource-group $ResourceGroup `
         --template-file $template --parameters "@$parametersFile" --query properties.outputs --output json
-    if ($LASTEXITCODE -ne 0) { throw 'az deployment sub create failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'az deployment group create failed.' }
     $registryLoginServer = ($outputsJson | ConvertFrom-Json).registryLoginServer.value
 
     $kubeconfigFile = Join-Path $HOME '.kube/config'

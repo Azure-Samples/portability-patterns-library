@@ -235,6 +235,9 @@ the app registrations.
 az group delete --name bcd-azurelocal
 ```
 
+If that resource group also holds other resources, delete only the sample's instead: they carry the
+tag `application: order-management`.
+
 The AKS cluster's Entra admin group and the objects `ad-setup.ps1` added to Active Directory stay;
 remove them by hand if you no longer need them. To deploy again, set
 `ActiveDirectory.ResetBindPassword` to `true` in the [settings](./docs/azure-local-settings.md#active-directory)

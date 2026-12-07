@@ -16,21 +16,21 @@
 // Local deployment. Based on Microsoft's AKS Arc Bicep templates:
 // https://github.com/Azure/aksArc/tree/main/deploymentTemplates/aksarc-bicep-azlocal/Cluster
 //
-// Deployed at subscription scope so it can create its own resource group:
-//   az deployment sub create --location <region> --template-file infra/azurelocal/platform.bicep `
+// Deployed into the resource group that holds the sample's Azure resources, which
+// provision-infra.ps1 creates first when it doesn't exist:
+//   az deployment group create --resource-group <resource group> --template-file infra/azurelocal/platform.bicep `
 //     --parameters <parameters file>
+// So an existing resource group is enough, with Contributor on it; creating one takes rights on the
+// subscription.
 //
 // scripts/infra/azurelocal/provision-infra.ps1 fills in the parameters and wraps this.
 
-targetScope = 'subscription'
+targetScope = 'resourceGroup'
 
 extension microsoftGraphV1
 
-@description('Azure region of the resource group and resources. Must be a region the Azure Local instance is registered in.')
+@description('Azure region of the resources. Must be a region the Azure Local instance is registered in.')
 param location string
-
-@description('Resource group for the resources this template creates. The Azure Local instance lives elsewhere.')
-param resourceGroupName string = 'bcd-azurelocal'
 
 @description('Globally unique Azure Container Registry name. Lowercase alphanumeric, 5-50 characters.')
 @minLength(5)
@@ -181,15 +181,8 @@ resource kubernetesRuntimeRp 'Microsoft.Graph/servicePrincipals@v1.0' existing =
   appId: '087fca6e-4606-4d41-b3f6-5ebdf75b8b4c'
 }
 
-resource platformResourceGroup 'Microsoft.Resources/resourceGroups@2022-09-01' = {
-  name: resourceGroupName
-  location: location
-  tags: tags
-}
-
 module platform 'platform-resources.bicep' = {
-  scope: platformResourceGroup
-  name: 'oms-azurelocal-platform'
+  name: 'oms-azurelocal-platform-resources'
   params: {
     location: location
     registryName: registryName
@@ -223,7 +216,7 @@ module platform 'platform-resources.bicep' = {
 }
 
 @description('Resource group holding the resources.')
-output resourceGroupName string = platformResourceGroup.name
+output resourceGroupName string = resourceGroup().name
 
 @description('Login server of the cloud registry the connected registry syncs from.')
 output registryLoginServer string = platform.outputs.registryLoginServer
