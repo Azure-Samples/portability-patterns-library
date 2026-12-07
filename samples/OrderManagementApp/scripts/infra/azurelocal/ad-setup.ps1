@@ -204,12 +204,18 @@ try {
         else { , $argument.value }
     })
     $result = & ([scriptblock]::Create($request.script)) @arguments
-    # Straight to stdout: PowerShell's own output wraps long lines when there is no console.
-    [Console]::Out.WriteLine('OMS-RESULT:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $result -Depth 6 -Compress))))
+    # In short lines between markers: the run command splits long output lines.
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $result -Depth 6 -Compress)))
+    [Console]::Out.WriteLine('OMS-RESULT-BEGIN')
+    for ($i = 0; $i -lt $encoded.Length; $i += 76) { [Console]::Out.WriteLine($encoded.Substring($i, [Math]::Min(76, $encoded.Length - $i))) }
+    [Console]::Out.WriteLine('OMS-RESULT-END')
 }
 catch {
     # The run command reports only an exit code for a run-as user, so the reason goes to the output.
-    [Console]::Out.WriteLine('OMS-ERROR:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($_.Exception.Message)")))
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($_.Exception.Message)"))
+    [Console]::Out.WriteLine('OMS-ERROR-BEGIN')
+    for ($i = 0; $i -lt $encoded.Length; $i += 76) { [Console]::Out.WriteLine($encoded.Substring($i, [Math]::Min(76, $encoded.Length - $i))) }
+    [Console]::Out.WriteLine('OMS-ERROR-END')
     exit 1
 }
 '@
@@ -256,20 +262,23 @@ catch {
         } while ($view.executionState -notin 'Succeeded', 'Failed', 'TimedOut', 'Canceled' -and
             $state.properties.provisioningState -ne 'Failed' -and (Get-Date) -lt $deadline)
 
-        $resultLine = $null
-        $errorLine = $null
+        # The runner frames its result and its error between markers, in short base64 lines.
+        $frames = @{}
+        $frame = $null
         foreach ($line in @("$($view.output)" -split "`r?`n")) {
-            if ($line.StartsWith('OMS-RESULT:')) { $resultLine = $line }
-            elseif ($line.StartsWith('OMS-ERROR:')) { $errorLine = $line }
-            elseif ($line.Trim()) { Write-Host $line }
+            $trimmed = $line.Trim()
+            if ($trimmed -match '^OMS-(RESULT|ERROR)-BEGIN$') { $frame = $Matches[1]; $frames[$frame] = [Text.StringBuilder]::new() }
+            elseif ($trimmed -match '^OMS-(RESULT|ERROR)-END$') { $frame = $null }
+            elseif ($frame) { [void]$frames[$frame].Append($trimmed) }
+            elseif ($trimmed) { Write-Host $line }
         }
-        if ($errorLine) { throw [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($errorLine.Substring('OMS-ERROR:'.Length))) }
-        if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0 -or -not $resultLine) {
+        if ($frames['ERROR']) { throw [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($frames['ERROR'].ToString())) }
+        if ($view.executionState -ne 'Succeeded' -or $view.exitCode -ne 0 -or -not $frames['RESULT']) {
             $why = @("$($view.error)".Trim(), "$($state.properties.instanceView.executionMessage)".Trim()) | Where-Object { $_ } | Select-Object -First 1
             if (-not $why) { $why = "the run command ended $($view.executionState), provisioning $($state.properties.provisioningState)" }
             throw $why
         }
-        [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($resultLine.Substring('OMS-RESULT:'.Length))) | ConvertFrom-Json
+        [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($frames['RESULT'].ToString())) | ConvertFrom-Json
     }
     finally {
         Remove-Item $bodyFile -Force -ErrorAction SilentlyContinue
