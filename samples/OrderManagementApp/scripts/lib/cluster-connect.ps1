@@ -152,9 +152,29 @@ function Start-OmsClusterConnect {
 
         # The admin credentials come from Azure, so they need no path to the site either. They name
         # the API server by the control plane address, which its certificate is issued for.
-        az aksarc get-credentials --name $ClusterName --resource-group $ResourceGroup --admin --context $KubeContext `
-            --file $adminKubeconfig --overwrite-existing --only-show-errors @subscriptionArguments | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Fetching the admin credentials of '$ClusterName' (az aksarc get-credentials --admin) failed." }
+        # Azure answers in seconds, but az can hang on a dropped connection, so each try has a time limit.
+        $credentialArguments = @('aksarc', 'get-credentials', '--name', $ClusterName, '--resource-group', $ResourceGroup, '--admin',
+            '--context', $KubeContext, '--file', "`"$adminKubeconfig`"", '--overwrite-existing', '--only-show-errors') + $subscriptionArguments
+        $credentialError = Join-Path $directory 'credentials-error.log'
+        for ($try = 1; ; $try++) {
+            $fetch = Start-Process -FilePath az -ArgumentList $credentialArguments -NoNewWindow -PassThru `
+                -RedirectStandardInput $noInput -RedirectStandardOutput (Join-Path $directory 'credentials.log') `
+                -RedirectStandardError $credentialError
+            # Caching the handle keeps ExitCode readable after the process ends.
+            $null = $fetch.Handle
+            if ($fetch.WaitForExit(180000)) {
+                $fetch.WaitForExit()
+                if ($fetch.ExitCode -eq 0) { break }
+                $why = "$(Get-Content $credentialError -Raw -ErrorAction SilentlyContinue)".Trim()
+            }
+            else {
+                $fetch.Kill($true)
+                $fetch.WaitForExit(10000) | Out-Null
+                $why = 'no answer within 3 minutes'
+            }
+            if ($try -ge 3) { throw "Fetching the admin credentials of '$ClusterName' (az aksarc get-credentials --admin) failed: $why" }
+            Write-Host "    Fetching the admin credentials failed ($why). Trying again." -ForegroundColor Yellow
+        }
         $cluster = kubectl config view --kubeconfig $adminKubeconfig --output "jsonpath={.contexts[?(@.name=='$KubeContext')].context.cluster}"
         $server = kubectl config view --kubeconfig $adminKubeconfig --output "jsonpath={.clusters[?(@.name=='$cluster')].cluster.server}"
         if (-not $server) { throw "The admin credentials of '$ClusterName' have no context '$KubeContext'." }
