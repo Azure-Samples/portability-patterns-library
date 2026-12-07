@@ -119,9 +119,9 @@ try {
             continue
         }
         # Every step after Cluster reads or changes the cluster, except Images, which only fills the
-        # registry in Azure.
-        if ($clusterConnect -and -not $proxy -and -not $WhatIfPreference -and $step -notin 'Cluster', 'Images') {
-            $proxy = Start-OmsClusterAccess $settings
+        # registry in Azure. The tunnel is checked before each, as a long run can outlive it.
+        if ($clusterConnect -and -not $WhatIfPreference -and $step -notin 'Cluster', 'Images') {
+            $proxy = Confirm-OmsClusterAccess $settings $proxy
         }
         $script = Join-Path $PSScriptRoot $steps[$step]
         $arguments = Get-OmsStepArguments $settings $step $script $shared[$step]

@@ -33,14 +33,15 @@ function Test-OmsLocalPortFree([int]$Port) {
 }
 
 # Three free local ports: the cluster connect proxy serves on the second and uses the first itself;
-# the tunnel to the API server listens on the third.
+# the tunnel to the API server listens on the third. Away from 47010-47011, the proxy's defaults,
+# which other tools use and may reclaim.
 function Get-OmsClusterConnectPorts {
-    for ($port = 47010; $port -lt 47210; $port += 3) {
+    for ($port = 47310; $port -lt 47610; $port += 3) {
         if ((Test-OmsLocalPortFree $port) -and (Test-OmsLocalPortFree ($port + 1)) -and (Test-OmsLocalPortFree ($port + 2))) {
             return [pscustomobject]@{ Proxy = $port + 1; Tunnel = $port + 2 }
         }
     }
-    throw 'No three free local ports between 47010 and 47210 for cluster connect.'
+    throw 'No three free local ports between 47310 and 47610 for cluster connect.'
 }
 
 # Puts back the kubeconfig Start-OmsClusterConnect copied. An empty copy means there was none. The
@@ -233,4 +234,21 @@ function Start-OmsClusterAccess([hashtable]$Settings) {
     $subscription = if ($common['SubscriptionId'] -notlike '<*') { $common['SubscriptionId'] }
     Start-OmsClusterConnect -ClusterName $common['ClusterName'] -ResourceGroup $common['ResourceGroup'] `
         -KubeContext $common['KubeContext'] -SubscriptionId $subscription
+}
+
+# Returns a working tunnel: the one given if the API server still answers through it, else a new one.
+# Cluster connect can drop an idle connection, and another tool can stop the proxy, so a long run
+# checks before each step.
+function Confirm-OmsClusterAccess([hashtable]$Settings, $Handle) {
+    if (-not $Handle) { return Start-OmsClusterAccess $Settings }
+    $context = $Settings['Common']['KubeContext']
+    $deadline = (Get-Date).AddSeconds(60)
+    while (-not $Handle.Process.HasExited -and -not $Handle.Tunnel.HasExited -and (Get-Date) -lt $deadline) {
+        kubectl get --raw /readyz --context $context --request-timeout=15s 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { return $Handle }
+        Start-Sleep -Seconds 3
+    }
+    Write-Host '==> Cluster connect dropped; opening it again' -ForegroundColor Yellow
+    Stop-OmsClusterConnect $Handle
+    Start-OmsClusterAccess $Settings
 }
