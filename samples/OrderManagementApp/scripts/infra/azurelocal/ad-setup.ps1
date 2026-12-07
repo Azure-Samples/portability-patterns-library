@@ -159,8 +159,10 @@ function New-DirectoryPassword {
 # Runs the script block on the controller as an Azure Arc run command, signed in as the domain
 # administrator, and returns its result through JSON. The script block and its arguments go as a
 # protected parameter, compressed to keep the command line short; Azure never returns protected
-# values or the run-as password, and the run command is deleted afterwards. Windows PowerShell runs
-# it, as it does a remote session.
+# values or the run-as password. Windows PowerShell runs it, as it does a remote session. The run
+# commands are deleted together when the script ends, not one by one: deleting a machine's last run
+# command uninstalls its handler, and the next one can then wait many minutes for it to come back.
+$script:arcRunCommands = [Collections.Generic.List[string]]::new()
 function Invoke-ArcGuest {
     param(
         [Parameter(Mandatory = $true)][pscredential]$Credential,
@@ -203,7 +205,7 @@ $result = & ([scriptblock]::Create($request.script)) @arguments
     $location = Invoke-Checked "reading Arc machine '$ArcMachineName'" {
         az rest --method get --url $machine --url-parameters 'api-version=2024-07-10' --query location --output tsv
     }
-    $name = "oms-ad-setup-$(Get-Date -Format 'yyyyMMddHHmmss')"
+    $name = "oms-ad-setup-$(Get-Date -Format 'yyyyMMddHHmmss')-$($script:arcRunCommands.Count + 1)"
     $runCommand = "$machine/runCommands/$name"
     $body = @{
         location   = $location
@@ -219,18 +221,24 @@ $result = & ([scriptblock]::Create($request.script)) @arguments
     $bodyFile = New-TemporaryFile
     try {
         Set-Content -Path $bodyFile -Value ($body | ConvertTo-Json -Depth 6 -Compress) -Encoding utf8NoBOM
+        $script:arcRunCommands.Add($runCommand)
         Invoke-Checked "creating run command '$name' on '$ArcMachineName'" {
             az rest --method put --url $runCommand --url-parameters 'api-version=2024-07-10' `
                 --headers 'Content-Type=application/json' --body "@$bodyFile" --output none
         }
         Remove-Item $bodyFile -Force
 
+        # A new run command can read as missing for a short while after it is created.
         $deadline = (Get-Date).AddMinutes(35)
+        $missing = 0
         do {
             Start-Sleep -Seconds 10
-            $state = Invoke-Checked "reading run command '$name'" {
-                az rest --method get --url $runCommand --url-parameters 'api-version=2024-07-10' '$expand=instanceView' --output json
-            } | ConvertFrom-Json
+            $json = az rest --method get --url $runCommand --url-parameters 'api-version=2024-07-10' '$expand=instanceView' --output json 2>$null
+            if ($LASTEXITCODE -ne 0) {
+                if (++$missing -gt 12) { throw "Reading run command '$name' on '$ArcMachineName' failed." }
+                continue
+            }
+            $state = $json | ConvertFrom-Json
             $view = $state.properties.instanceView
         } while ($view.executionState -notin 'Succeeded', 'Failed', 'TimedOut', 'Canceled' -and
             $state.properties.provisioningState -ne 'Failed' -and (Get-Date) -lt $deadline)
@@ -249,7 +257,6 @@ $result = & ([scriptblock]::Create($request.script)) @arguments
     }
     finally {
         Remove-Item $bodyFile -Force -ErrorAction SilentlyContinue
-        az rest --method delete --url $runCommand --url-parameters 'api-version=2024-07-10' --output none 2>$null
     }
 }
 
@@ -625,5 +632,8 @@ keycloak.ps1 ask for the current one.
     Write-Host "  ./scripts/infra/azurelocal/keycloak.ps1 -AdServer $($created.DcFqdn) -AdDomain $($created.DnsRoot) -SpaOrigin https://<app address> -KubeContext $KubeContext -AllowInClusterIssuer ..."
 }
 finally {
+    foreach ($runCommand in $script:arcRunCommands) {
+        az rest --method delete --url $runCommand --url-parameters 'api-version=2024-07-10' --output none 2>$null
+    }
     Pop-Location
 }
