@@ -1,6 +1,6 @@
 # Azure Monitor action groups → Azure Local
 
-Azure Monitor action groups aren't available on Azure Local. They run in Azure, and Azure Monitor isn't in the list of services that [disconnected operations](https://learn.microsoft.com/azure/azure-local/manage/disconnected-operations-overview) supports. This guide describes the alternatives this project explored, what stayed the same and what changed when this project's sample moved from Azure to Azure Local. The [Sample](#sample) section links the code.
+Azure Local provides [monitoring and alerting through Azure Monitor](https://learn.microsoft.com/azure/azure-local/concepts/monitoring-overview). Azure Monitor action groups run in Azure rather than on the Azure Local system. Alerting on new site telemetry depends on connectivity to Azure. This guide describes the alternatives this project explored, what stayed the same and what changed when this project's sample moved from Azure to Azure Local. The [Sample](#sample) section links the code.
 
 > **About the alternatives:** the open-source alternatives in this guide are examples this project explored, not Microsoft recommendations, and other alternatives may exist. Evaluate any alternative against your own requirements.
 
