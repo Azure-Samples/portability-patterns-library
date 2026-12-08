@@ -22,7 +22,8 @@
 param(
     [ValidateSet('Azure', 'AzureLocal')]
     [string]$Target,
-    [string]$SettingsPath
+    [string]$SettingsPath,
+    [switch]$ReinstallRadius
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +33,7 @@ if (-not $Target) { throw 'Specify -Target Azure or -Target AzureLocal.' }
 $script = Join-Path $PSScriptRoot "deploy/$($Target.ToLowerInvariant()).ps1"
 $settings = Read-OmsSettings $Target $SettingsPath
 $arguments = Get-OmsStepArguments $settings 'Deploy' $script
+if ($ReinstallRadius) { $arguments['ReinstallRadius'] = $true }
 foreach ($argument in $args) {
     if ($argument -is [string] -and $argument -match '^-([A-Za-z]\w*):?$') { $arguments.Remove($Matches[1]) }
 }
