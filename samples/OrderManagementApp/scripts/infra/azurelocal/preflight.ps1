@@ -29,7 +29,7 @@
 param(
     # Empty: scripts/settings.json.
     [string]$SettingsPath,
-    [string]$RadiusVersion = '0.60',
+    [string]$RadiusVersion = '0.63',
     # Setup steps that won't run, as for setup-platform.ps1 -Skip; their checks are left out.
     [string[]]$Skip = @()
 )

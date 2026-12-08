@@ -73,7 +73,7 @@ param(
     [string]$EnvironmentName = 'oms-azurelocal',
     # The application's namespace. Set it once, as Common.ApplicationNamespace in the settings file.
     [string]$ApplicationNamespace = 'oms-azurelocal',
-    [string]$RadiusVersion = '0.60',
+    [string]$RadiusVersion = '0.63',
     # The tag of Radius's stock secrets Recipe, as infra/azurelocal/images.txt mirrors it.
     [string]$RadiusRecipeTag = '0.61.0',
     # Empty: the current git commit.
@@ -152,6 +152,10 @@ if (-not $ImageTag) {
     $ImageTag = git -C $repoRoot rev-parse --short=12 HEAD 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $ImageTag) { throw 'Pass -ImageTag: this folder is not a git checkout to take the commit from.' }
 }
+# rad compiles a Recipe with the Bicep release it pins, so the same commit published with another
+# Radius release is a different artifact. The connected registry keeps the digest it first synced
+# for a tag, so the Radius release is part of the Recipe tag, as the sync check needs a new tag.
+$RecipeTag = "$ImageTag-$RadiusVersion"
 . (Join-Path $repoRoot 'scripts/lib/common.ps1')
 . (Join-Path $repoRoot 'scripts/lib/recipes.ps1')
 . (Join-Path $repoRoot 'scripts/lib/cluster.ps1')
@@ -336,16 +340,18 @@ try {
     }
 
     Write-Host "==> Publishing Recipes to $pushRegistry" -ForegroundColor Cyan
-    ./scripts/deploy/publish-recipes.ps1 -Registry $pushRegistry -Platform azure-local -Tag $ImageTag
+    ./scripts/deploy/publish-recipes.ps1 -Registry $pushRegistry -Platform azure-local -Tag $RecipeTag
 
     # The cluster pulls latest-tagged images and Recipes by tag, so a stale digest would still
     # answer. Their digests in the cloud registry are what the sync check below waits for.
     $expectedDigests = @{}
-    $published = @($components | ForEach-Object { "oms/$_" }) + (Get-LibraryRecipe -Platform azure-local | ForEach-Object { Get-LibraryRecipeRepository $_ })
-    foreach ($repository in $published) {
-        $digest = Invoke-OmsAzShow @('acr', 'manifest', 'show-metadata', "$pushRegistry/${repository}:$ImageTag", '--query', 'digest', '--output', 'tsv')
-        if (-not $digest) { throw "No ${repository}:$ImageTag in $pushRegistry. Build and publish it: run this again without -SkipImageBuild." }
-        $expectedDigests["${repository}:$ImageTag"] = $digest
+    $published = @($components | ForEach-Object { @{ Repository = "oms/$_"; Tag = $ImageTag } }) +
+        @(Get-LibraryRecipe -Platform azure-local | ForEach-Object { @{ Repository = (Get-LibraryRecipeRepository $_); Tag = $RecipeTag } })
+    foreach ($item in $published) {
+        $repository = $item.Repository
+        $digest = Invoke-OmsAzShow @('acr', 'manifest', 'show-metadata', "$pushRegistry/${repository}:$($item.Tag)", '--query', 'digest', '--output', 'tsv')
+        if (-not $digest) { throw "No ${repository}:$($item.Tag) in $pushRegistry. Build and publish it: run this again without -SkipImageBuild." }
+        $expectedDigests["${repository}:$($item.Tag)"] = $digest
     }
 
     # ------------------------------------------------------------------------------------------
@@ -379,7 +385,31 @@ try {
             # The control plane fetches Recipes itself, with its own trust store.
             '--set-file', "global.rootCA.cert=$registryCaFile"
         )
-        if ($ReinstallRadius) { $installArgs += '--reinstall' }
+        if ($ReinstallRadius) {
+            # A Helm upgrade over a release from before 0.62 fails on the control plane's ports, and 0.63 only
+            # supports incremental upgrades. Without --purge, uninstall keeps the data Radius stores.
+            Invoke-Checked 'rad uninstall' { rad uninstall kubernetes --kubecontext $KubeContext --yes }
+            # Uninstall leaves Radius's CRDs, and the new chart's server-side apply conflicts with the field
+            # ownership the earlier install recorded on some of them (.spec.versions). Clearing managedFields
+            # doesn't help: the fields go to "before-first-apply" and conflict the same way. Delete the radapp.io
+            # CRDs that hold no objects and let the install create them again. Never the ucp.dev CRDs: they hold
+            # Radius's stored data.
+            $radiusCrds = @(kubectl get crd --context $KubeContext --output name | Where-Object { $_ -match '\.radapp\.io$' })
+            if ($LASTEXITCODE -ne 0) { throw "kubectl get crd failed with exit code $LASTEXITCODE." }
+            foreach ($crd in $radiusCrds) {
+                $resource = ($crd -split '/')[-1]
+                $objects = @(kubectl get $resource --all-namespaces --output name --context $KubeContext)
+                if ($LASTEXITCODE -ne 0) { throw "kubectl get $resource failed with exit code $LASTEXITCODE." }
+                if ($objects.Count -gt 0) {
+                    Write-Host "    keeping ${resource}: it holds $($objects.Count) object(s)"
+                    continue
+                }
+                Invoke-Checked "delete $crd" {
+                    kubectl delete $crd --context $KubeContext | Out-Null
+                }
+            }
+            $installArgs += '--reinstall'
+        }
         Invoke-Checked 'rad install' { rad @installArgs }
 
         if ($ReinstallRadius) {
@@ -391,13 +421,25 @@ try {
                 kubectl rollout status deployment --namespace radius-system --context $KubeContext --timeout=600s | Out-Null
             }
         }
+        # The API server notices a restarted aggregated API on its own schedule, so the pods being ready
+        # doesn't mean api.ucp.dev answers yet.
+        Invoke-Checked 'wait for the Radius API' {
+            kubectl wait apiservice/v1alpha3.api.ucp.dev --for=condition=Available --timeout=300s --context $KubeContext | Out-Null
+        }
     }
 
     Write-Host "==> Binding Radius workspace '$WorkspaceName' to context '$KubeContext'" -ForegroundColor Cyan
     Invoke-Checked 'rad workspace create' {
         rad workspace create kubernetes $WorkspaceName --context $KubeContext --force
     }
-    Invoke-Checked 'rad group create' { rad group create $RadiusGroup --workspace $WorkspaceName }
+    # A freshly started control plane can answer the first requests with an error; retry before failing.
+    for ($attempt = 1; ; $attempt++) {
+        rad group create $RadiusGroup --workspace $WorkspaceName
+        if ($LASTEXITCODE -eq 0) { break }
+        if ($attempt -ge 6) { throw "rad group create failed with exit code $LASTEXITCODE." }
+        Write-Host "    rad group create failed (attempt $attempt of 6); retrying in 20 seconds" -ForegroundColor Yellow
+        Start-Sleep -Seconds 20
+    }
     Invoke-Checked 'rad workspace bind group' {
         rad workspace create kubernetes $WorkspaceName --context $KubeContext --group $RadiusGroup --force
     }
@@ -408,9 +450,7 @@ try {
     }
 
     Write-Host "==> Creating the bootstrap environment" -ForegroundColor Cyan
-    Invoke-Checked 'rad env create bootstrap' {
-        rad env create bootstrap --group $RadiusGroup --workspace $WorkspaceName
-    }
+    $bootstrapEnvironmentId = Initialize-OmsBootstrapEnvironment $KubeContext $RadiusGroup $WorkspaceName
 
     # Clients verify the certificates the site CA issues, for the queue, the object store, PostgreSQL
     # and Keycloak, against it.
@@ -487,7 +527,7 @@ try {
     $recipePackParameters = New-ParameterFile @{
         availability                       = $Availability
         registry                           = $PullRegistry
-        tag                                = $ImageTag
+        tag                                = $RecipeTag
         radiusRecipeTag                    = $RadiusRecipeTag
         imagePullSecretName                = $ImagePullSecretName
         oauthIssuer                        = $oauthIssuer
@@ -518,7 +558,7 @@ try {
         rad deploy (Join-Path $LibraryRecipePackRoot 'azure-local.bicep') `
             --workspace $WorkspaceName `
             --group $RadiusGroup `
-            --environment bootstrap `
+            --environment $bootstrapEnvironmentId `
             --parameters "@$recipePackParameters"
     }
 
@@ -531,7 +571,7 @@ try {
         Write-Host "==> Creating the Environment (first pass, no registry credentials)" -ForegroundColor Cyan
         Invoke-Checked 'rad deploy environment' {
             rad deploy deploy/environments/azurelocal.bicep `
-                --workspace $WorkspaceName --group $RadiusGroup --environment bootstrap `
+                --workspace $WorkspaceName --group $RadiusGroup --environment $bootstrapEnvironmentId `
                 --parameters namespace=$ApplicationNamespace
         }
     }
@@ -557,7 +597,7 @@ try {
         rad deploy deploy/environments/azurelocal.bicep `
             --workspace $WorkspaceName `
             --group $RadiusGroup `
-            --environment bootstrap `
+            --environment $bootstrapEnvironmentId `
             --parameters namespace=$ApplicationNamespace `
             --parameters bicepSettingsId=$bicepSettingsId
     }

@@ -22,8 +22,8 @@ permissions:
   contents: read
 
 env:
-  RADIUS_VERSION: 0.60.0
-  BICEP_VERSION: v0.42.1
+  RADIUS_VERSION: 0.63.0
+  BICEP_VERSION: v0.46.1
   SAMPLE: samples/OrderManagementApp
 
 jobs:
@@ -37,8 +37,8 @@ jobs:
         # Pinned releases, each checked against the SHA-256 of the binary this workflow was
         # written for, rather than an install script from a moving branch.
         env:
-          RADIUS_SHA256: 8683feb46a2fd8c38e702ca8a0134813d48976410b9d74e690589ae6362ddfec
-          BICEP_SHA256: aed90eb2c69a6ee2bd70dc0d4354408ac4d04fd9911d3ec8e0cd74ad173e7139
+          RADIUS_SHA256: 0c16842448d4424f06858752d88cbfebbfde6ef85e820b4b7569a77c0357e3f5
+          BICEP_SHA256: 3e011d629ea4311b7a7dd8f0040ab2b1a072ea4ff5d02cb75e0e55a9a6703fb9
         run: |
           mkdir -p "$HOME/.local/bin"
           curl -fsSLo "$HOME/.local/bin/rad" "https://github.com/radius-project/radius/releases/download/v$RADIUS_VERSION/rad_linux_amd64"

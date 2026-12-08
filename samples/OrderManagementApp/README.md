@@ -73,7 +73,7 @@ All commands run from this folder, `samples/OrderManagementApp`.
 - [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), with `kubectl` and
   `kubelogin` (`az aks install-cli`)
 - [Helm](https://helm.sh/docs/intro/install/)
-- [Radius CLI 0.60](https://docs.radapp.io/installation/)
+- [Radius CLI 0.63](https://docs.radapp.io/installation/)
 - [PowerShell 7.3 or later](https://learn.microsoft.com/powershell/scripting/install/installing-powershell)
 - Docker or Podman
 

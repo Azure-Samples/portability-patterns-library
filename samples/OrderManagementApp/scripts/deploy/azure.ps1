@@ -321,9 +321,7 @@ try {
     # `rad deploy` always needs an environment to deploy into, including for the Recipe Pack that
     # the real environment depends on.
     Write-Host "==> Creating the bootstrap environment" -ForegroundColor Cyan
-    Invoke-Checked 'rad env create bootstrap' {
-        rad env create bootstrap --group $RadiusGroup --workspace $WorkspaceName
-    }
+    $bootstrapEnvironmentId = Initialize-OmsBootstrapEnvironment $KubeContext $RadiusGroup $WorkspaceName
 
     Write-Host "==> Deploying Recipe Pack" -ForegroundColor Cyan
     if (-not $SqlLocation) { $SqlLocation = $Location }
@@ -376,7 +374,7 @@ try {
         rad deploy (Join-Path $LibraryRecipePackRoot 'azure.bicep') `
             --workspace $WorkspaceName `
             --group $RadiusGroup `
-            --environment bootstrap `
+            --environment $bootstrapEnvironmentId `
             --parameters "@$recipePackParameters"
     }
 
@@ -385,7 +383,7 @@ try {
         rad deploy deploy/environments/azure.bicep `
             --workspace $WorkspaceName `
             --group $RadiusGroup `
-            --environment bootstrap `
+            --environment $bootstrapEnvironmentId `
             --parameters subscriptionId=$SubscriptionId `
             --parameters resourceGroupName=$AppInfraResourceGroup
     }
@@ -427,7 +425,7 @@ try {
             rad deploy deploy/environments/azure.bicep `
                 --workspace $WorkspaceName `
                 --group $RadiusGroup `
-                --environment bootstrap `
+                --environment $bootstrapEnvironmentId `
                 --parameters subscriptionId=$SubscriptionId `
                 --parameters resourceGroupName=$AppInfraResourceGroup `
                 --parameters bicepSettingsId=$bicepSettingsId
