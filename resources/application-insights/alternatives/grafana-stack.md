@@ -22,7 +22,7 @@ On Azure Local, an on-site stack stores and shows the telemetry that Application
 | Log Analytics workspace, retention | Storage and retention set per component | Loki and Tempo keep data on persistent volumes or object storage. |
 | KQL | PromQL, LogQL, TraceQL | Queries are rewritten. |
 | Workbooks, dashboards | Grafana dashboards | |
-| Alert rules, action groups | Grafana or Prometheus alert rules, Alertmanager receivers | Notifications need a reachable channel on site, such as email or a webhook. |
+| Alert rules, action groups | Grafana or Prometheus alert rules, Alertmanager receivers | Notifications need a reachable channel on site, such as email or a webhook. See the [action groups guide](../../action-groups/README.md). |
 | Application Map | Service graph generated from traces in Tempo | |
 | Live Metrics, smart detection, availability tests | No built-in equivalent | |
 | Microsoft Entra authentication for ingestion | Cluster-internal endpoint, network policies, optionally mutual TLS | |
