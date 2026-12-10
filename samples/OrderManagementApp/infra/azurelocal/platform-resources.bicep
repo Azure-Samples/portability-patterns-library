@@ -198,7 +198,7 @@ resource certManagement 'Microsoft.KubernetesConfiguration/extensions@2023-05-01
 }
 
 // Arc load balancer: the arcnetworking extension (MetalLB) plus an address range it answers ARP for.
-// The ingress controller's Service takes its address from this range.
+// The Gateway's Envoy Service takes its address from this range.
 var useLoadBalancer = !empty(loadBalancerAddresses)
 
 resource arcNetworking 'Microsoft.KubernetesConfiguration/extensions@2023-05-01' = if (useLoadBalancer) {

@@ -3,8 +3,9 @@
     Layer 0: provisions the Azure platform infrastructure for the Order Management sample.
 
 .DESCRIPTION
-    Creates the resource group, container registry, AKS cluster (OIDC issuer + workload identity),
-    the AcrPull role assignment for the kubelet, a user-assigned managed identity per service with its
+    Creates the resource group, container registry, AKS cluster (OIDC issuer + workload identity,
+    AKS's managed Gateway API and application routing's Istio Gateway implementation), the AcrPull
+    role assignment for the kubelet, a user-assigned managed identity per service with its
     federated identity credential, the database-administrator identity, and Application Insights
     with alert rules -- all declaratively, through infra/azure/platform.bicep.
 
@@ -12,7 +13,7 @@
       * fetches cluster credentials as context -KubeContext
       * creates the application namespace and the annotated service account of the database setup
         job (the services' own service accounts come from the container Recipe)
-      * installs the Radius control plane
+      * installs the Radius control plane, without Contour
 
     Run this once per environment. It is idempotent, so re-running it is safe, and it takes no
     interactive input, so an Azure DevOps AzureCLI@2 task can call it unchanged.
@@ -266,12 +267,13 @@ metadata:
         # Workload identity must be enabled at install time so the control-plane pods start with a
         # projected service account token mounted. Enabling it later requires `rad upgrade`.
         # --kubecontext is explicit: relying on the current kubectl context is how installs end up
-        # on the wrong cluster.
+        # on the wrong cluster. No Contour: its Gateway API CRDs would clash with the ones AKS
+        # manages, and the app's routes go through the application routing Gateway.
         Write-Host "==> Installing the Radius control plane with workload identity enabled" -ForegroundColor Cyan
         try {
             Invoke-Checked 'rad install' {
                 # The sample doesn't use the Radius dashboard; not running it removes a Node.js runtime to patch.
-                rad install kubernetes --kubecontext $radiusContext --set global.azureWorkloadIdentity.enabled=true --set dashboard.enabled=false
+                rad install kubernetes --kubecontext $radiusContext --skip-contour-install --set global.azureWorkloadIdentity.enabled=true --set dashboard.enabled=false
             }
         }
         finally {

@@ -62,8 +62,10 @@
 
 .PARAMETER SpaOrigin
     Address users open the app at, such as https://orders.contoso.local. Sign-in redirects back to it.
-    Omit to use https://<ingress address>, read from the ingress controller provision-ingress.ps1
-    installed.
+    Omit to use https://<the first of -HostNames>, or with no -HostNames https://<ingress address>,
+    read from the Gateway -GatewayName that provision-ingress.ps1 created in -ApplicationNamespace.
+    After the Gateway's address changes, run this script again (setup-platform.ps1 does: the
+    Keycloak step follows the Ingress step).
 
 .PARAMETER GrafanaOrigin
     Address of the site's Grafana, with its path, such as https://orders.contoso.local/grafana.
@@ -103,6 +105,9 @@ param(
     [switch]$UseLdaps = $true,
     [string]$SpaOrigin,
     [string]$GrafanaOrigin,
+    # The DNS names the site gives the app's ingress address (provision-ingress.ps1's -HostNames; with
+    # up.ps1, Ingress.HostNames). Without -SpaOrigin, the app's origin is the first of them.
+    [string[]]$HostNames = @(),
     [string]$KeycloakIp,
 
     [string]$KubeContext = 'bcd-aksarc',
@@ -112,6 +117,8 @@ param(
     # CA they check Keycloak against there.
     [string]$ApplicationNamespace = 'oms-azurelocal',
     [string]$WorkloadCaSecretName = 'oms-identity-ca',
+    # The app's Gateway, from provision-ingress.ps1, in -ApplicationNamespace.
+    [string]$GatewayName = 'oms-gateway',
 
     [ValidateSet('high', 'standard')]
     [string]$Availability = 'high',
@@ -201,22 +208,6 @@ function Get-KeycloakManifest([string]$KeycloakUrl) {
     }
 }
 
-# Waits for the realm Job to finish, and shows its log when it fails.
-function Wait-RealmJob([int]$TimeoutSeconds = 1800) {
-    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-    while ($true) {
-        $job = kubectl --context $KubeContext -n $Namespace get job $RealmJobName --output json | ConvertFrom-Json
-        if ($LASTEXITCODE -ne 0) { throw "Could not read Job $Namespace/$RealmJobName." }
-        $finished = @($job.status.conditions | Where-Object { $_.status -eq 'True' } | ForEach-Object { $_.type })
-        if ($finished -contains 'Complete') { return }
-        if ($finished -contains 'Failed' -or (Get-Date) -gt $deadline) {
-            Write-Host (kubectl --context $KubeContext -n $Namespace logs "job/$RealmJobName" --tail=40 2>&1 | Out-String)
-            throw "Applying realm.json failed (Job $Namespace/$RealmJobName). Its log is above."
-        }
-        Start-Sleep -Seconds 10
-    }
-}
-
 try {
     foreach ($tool in @('kubectl')) {
         if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
@@ -229,8 +220,12 @@ try {
     }
 
     # Addresses the cluster already knows, unless given.
+    if (-not $SpaOrigin -and $HostNames) {
+        $SpaOrigin = "https://$($HostNames[0])"
+        Write-Host "==> App origin $SpaOrigin (the first of the ingress host names)" -ForegroundColor DarkGray
+    }
     if (-not $SpaOrigin) {
-        $ingressAddress = Get-OmsIngressAddress $KubeContext
+        $ingressAddress = Get-OmsGatewayAddress $KubeContext $ApplicationNamespace $GatewayName
         if (-not $ingressAddress) {
             throw 'No -SpaOrigin, and no ingress address to derive it from. Run scripts/infra/azurelocal/provision-ingress.ps1 first, or pass -SpaOrigin.'
         }
@@ -534,7 +529,7 @@ The certificate names $(if ($name -eq $TlsSecretName) { "Keycloak's address $key
     }
 
     Write-Host "==> Applying realm.json to the '$RealmName' realm" -ForegroundColor Cyan
-    Wait-RealmJob
+    Wait-OmsKeycloakRealmJob -KubeContext $KubeContext -Namespace $Namespace -JobName $RealmJobName
 
     # Workloads need the certificate authority they check Keycloak against in their own namespace.
     # Each service's identity is its own service account there, which the container Recipe creates

@@ -56,9 +56,16 @@ param(
     [string]$PullRegistry,
     [string]$ImagePullSecretName = 'azurelocal-registry',
     [string]$RegistryCaConfigMapName = 'azurelocal-registry-ca',
-    [int]$SyncTimeoutMinutes = 20,
+    # How long to wait for the connected registry to hold what this run published, before and again
+    # after restarting it once.
+    [int]$SyncTimeoutMinutes = 10,
     # oras, which checks what the connected registry holds, as connected-registry.ps1 syncs it.
     [string]$RegistryClientImage = 'oras-project/oras:v1.3.6',
+    # The connected registry's namespace, and the name of the Arc extension connected-registry.ps1
+    # installs there (its -ExtensionName; with up.ps1, Common.RegistryExtensionName), which its
+    # Deployment has too. That Deployment is restarted once when it still lacks what this run published.
+    [string]$RegistryNamespace = 'connected-registry',
+    [string]$RegistryExtensionName = 'bcd-connected-registry',
 
     [switch]$ReinstallRadius,
 
@@ -134,10 +141,12 @@ param(
     [string]$OrdersSpaClientId = 'oms-spa',
     [int]$UiLocalPort = 5090,
 
-    # Ingress from scripts/infra/azurelocal/provision-ingress.ps1. Used when present; otherwise the app
-    # is only reachable through kubectl port-forward.
-    [string]$IngressNamespace = 'ingress-nginx',
-    [string]$IngressClassName = 'nginx',
+    # Gateway from scripts/infra/azurelocal/provision-ingress.ps1, in the application namespace, and
+    # the namespace its Envoy proxies run in. The app is published through the Gateway over HTTPS
+    # only, on its https listener; deploying stops when the Gateway has none. With no Gateway, the
+    # app has no route and is reached through kubectl port-forward.
+    [string]$IngressNamespace = 'envoy-gateway-system',
+    [string]$GatewayName = 'oms-gateway',
     [string]$IngressTlsSecretName = 'oms-app-tls',
 
     [switch]$SkipImageBuild,
@@ -170,9 +179,10 @@ function New-RandomPassword([int]$Length = 32) {
 }
 
 # Runs oras in the cluster, next to the connected registry, until it holds every artifact in
-# $Expected (reference => digest, or => '' for any digest). It reaches the registry on its ClusterIP
-# with the pull secret and the registry CA, and stops at the first error that isn't "not found",
-# such as a rejected credential.
+# $Expected (reference => digest, or => '' for any digest), for up to -SyncTimeoutMinutes. It reaches
+# the registry on its ClusterIP with the pull secret and the registry CA. Returns Present, or Missing
+# when something is still not there, or still at another digest, at the end. Any other answer, such
+# as a rejected credential, stops it with the Pod's log, status and events, read before it's removed.
 function Wait-RegistrySync([hashtable]$Expected) {
     $podName = 'oms-registry-sync'
     $script = @'
@@ -192,7 +202,7 @@ while :; do
     fi
   done
   if [ -z "$pending" ]; then echo "all present"; exit 0; fi
-  if [ "$(date +%s)" -ge "$deadline" ]; then echo "still missing after $TIMEOUT_SECONDS seconds:$pending" >&2; exit 1; fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then echo "still missing after $TIMEOUT_SECONDS seconds:$pending" >&2; exit 3; fi
   echo "waiting on:$pending"
   sleep 20
 done
@@ -201,6 +211,7 @@ done
     $pod = @{
         apiVersion = 'v1'
         kind       = 'Pod'
+        metadata   = @{ name = $podName; namespace = $ApplicationNamespace }
         spec       = @{
             restartPolicy         = 'Never'
             activeDeadlineSeconds = $timeoutSeconds + 300
@@ -225,15 +236,20 @@ done
                 @{ name = 'ca'; configMap = @{ name = $RegistryCaConfigMapName } })
         }
     }
-    Invoke-Checked 'removing the previous registry check' {
-        kubectl delete pod $podName --namespace $ApplicationNamespace --context $KubeContext --ignore-not-found --wait=true | Out-Null
+    Write-Host "    up to $SyncTimeoutMinutes minutes for $($Expected.Count) artifacts" -ForegroundColor DarkGray
+    # oras itself comes from the connected registry, so kubelet gets as long to pull it.
+    $run = Invoke-OmsCheckPod -KubeContext $KubeContext -Namespace $ApplicationNamespace -Pod $pod `
+        -PullTimeoutSeconds 600 -TimeoutSeconds ($timeoutSeconds + 900)
+    if ($run.Log) { Write-Host $run.Log }
+    switch ($run.ExitCode) {
+        0 { return 'Present' }
+        3 { return 'Missing' }
     }
-    # Waits while kubelet pulls oras, then streams its output and returns its exit code.
-    Invoke-Checked "checking the connected registry ($($Expected.Count) artifacts)" {
-        kubectl run $podName --image "$PullRegistry/$RegistryClientImage" --restart=Never --rm --attach --quiet `
-            --namespace $ApplicationNamespace --context $KubeContext --pod-running-timeout=10m `
-            --overrides ($pod | ConvertTo-Json -Depth 10 -Compress)
+    $evidence = (@("ended: $($run.Reason)", $run.PullError, $run.Events) | Where-Object { $_ }) -join "`n"
+    $hint = if ("$($run.Log)`n$evidence" -match '\b401\b|unauthorized') {
+        " The registry refused the credential in Secret '$ApplicationNamespace/$ImagePullSecretName' (HTTP 401): issue a new one with scripts/infra/azurelocal/connected-registry.ps1 -NewPullCredential (with up.ps1: Registry.NewPullCredential true in scripts/settings.json, for one run)."
     }
+    throw "Checking the connected registry ($($Expected.Count) artifacts) failed.$hint`n$evidence"
 }
 
 try {
@@ -245,6 +261,13 @@ try {
     Write-Host "==> Checking the cluster is reachable" -ForegroundColor Cyan
     Invoke-Checked 'kubectl cluster-info' { kubectl cluster-info --context $KubeContext --request-timeout=20s | Out-Null }
     Set-OmsNamespace $KubeContext $ApplicationNamespace
+    # The app goes only on the Gateway's https listener; its http listener is for the redirect to it.
+    # A Gateway without one is from a provision-ingress.ps1 run that stopped before HTTPS.
+    $gatewayPresent = (Test-OmsResource $KubeContext '' 'crd' 'gateways.gateway.networking.k8s.io') -and
+        (Test-OmsResource $KubeContext $ApplicationNamespace 'gateway' $GatewayName)
+    if ($gatewayPresent -and (Get-OmsGatewayListenerState $KubeContext $ApplicationNamespace $GatewayName 'https') -eq 'Absent') {
+        throw "Gateway '$ApplicationNamespace/$GatewayName' has no https listener, and the app is published only over HTTPS: re-run scripts/infra/azurelocal/provision-ingress.ps1 (setup-platform.ps1, Ingress step), then deploy again."
+    }
 
     # ------------------------------------------------------------------------------------------
     # Connected registry credentials and CA, kept in the cluster by connected-registry.ps1.
@@ -360,7 +383,22 @@ try {
         $artifacts["${radiusImage}:$RadiusVersion"] = ''
     }
     $artifacts["radius-project/kube-recipes/secrets:$RadiusRecipeTag"] = ''
-    Wait-RegistrySync $artifacts
+    if ((Wait-RegistrySync $artifacts) -ne 'Present') {
+        # A connected registry can stop storing what it syncs while it still reports Online (seen with
+        # 1.5.2, whose log then shows a panic in its blob cache for each blob it syncs), so an image or
+        # Recipe with content new to the site never arrives. A restart clears that: as it starts, the
+        # registry syncs its scope again, keeping what its volume holds. provision-ingress.ps1 does the same.
+        Write-Host "    restarting the connected registry ('$RegistryNamespace/$RegistryExtensionName')" -ForegroundColor Yellow
+        Invoke-Checked "restarting '$RegistryNamespace/$RegistryExtensionName'" {
+            kubectl rollout restart deployment/$RegistryExtensionName --namespace $RegistryNamespace --context $KubeContext | Out-Null
+        }
+        Invoke-Checked "waiting for '$RegistryNamespace/$RegistryExtensionName' to restart" {
+            kubectl rollout status deployment/$RegistryExtensionName --namespace $RegistryNamespace --context $KubeContext --timeout=10m | Out-Null
+        }
+        if ((Wait-RegistrySync $artifacts) -ne 'Present') {
+            throw "The connected registry ($PullRegistry) still lacks what this deployment pulls after a restart. Check that scripts/infra/azurelocal/connected-registry.ps1 has run since this sample's Recipes or images changed (its scope is its -Repositories and every Recipe under recipes/), then the registry's log: kubectl logs deployment/$RegistryExtensionName --namespace $RegistryNamespace --context $KubeContext"
+        }
+    }
 
     # ------------------------------------------------------------------------------------------
     # Radius control plane, pulled from the connected registry.
@@ -411,6 +449,8 @@ try {
     Invoke-Checked 'rad env create bootstrap' {
         rad env create bootstrap --group $RadiusGroup --workspace $WorkspaceName
     }
+    # An earlier deploy can leave a Radius.Core environment of the same name; the full ID picks this one.
+    $bootstrapEnvironment = "/planes/radius/local/resourcegroups/$RadiusGroup/providers/Applications.Core/environments/bootstrap"
 
     # Clients verify the certificates the site CA issues, for the queue, the object store, PostgreSQL
     # and Keycloak, against it.
@@ -455,8 +495,23 @@ try {
     $rabbitMqAdmin = $null
 
     Write-Host "==> Deploying the Recipe Pack" -ForegroundColor Cyan
-    $ingressAddress = Get-OmsIngressAddress $KubeContext $IngressNamespace
-    if ($ingressAddress) { Write-Host "    publishing through ingress '$IngressClassName' at https://$ingressAddress" -ForegroundColor DarkGray }
+    $ingressAddress = $null
+    $appOrigin = $null
+    if ($gatewayPresent) {
+        Wait-OmsGatewayListener $KubeContext $ApplicationNamespace $GatewayName 'https'
+        $ingressAddress = Wait-OmsGatewayAddress $KubeContext $ApplicationNamespace $GatewayName
+        # Users open the app at the origin Keycloak lets it sign in from: keycloak.ps1's SPA_ORIGIN,
+        # https://<the first of Ingress.HostNames> when the site names the Gateway's address, else
+        # the address itself.
+        $appOrigin = Invoke-Checked "reading ConfigMap '$IdentityNamespace/keycloak-realm-settings'" {
+            kubectl get configmap keycloak-realm-settings --namespace $IdentityNamespace --context $KubeContext `
+                --ignore-not-found --output 'jsonpath={.data.SPA_ORIGIN}'
+        }
+        $appOrigin = "$appOrigin".Trim().TrimEnd('/')
+        if (-not $appOrigin) { $appOrigin = "https://$ingressAddress" }
+        Write-Host "    publishing through Gateway '$GatewayName' ($ingressAddress) at $appOrigin" -ForegroundColor DarkGray
+    }
+    else { Write-Host "    no Gateway '$ApplicationNamespace/$GatewayName'; the app gets no route and is reached through port-forward" -ForegroundColor Yellow }
     $useCollector = $false
     if ($OtlpEndpoint) {
         # <service>.<namespace>.svc.cluster.local
@@ -508,17 +563,17 @@ try {
         backupEndpoint                     = $(if ($highAvailability) { $objectStoreEndpoint } else { '' })
         backupBucket                       = $backupBucket
         backupCredentialsSecretName        = $(if ($highAvailability) { $BackupCredentialsSecretName } else { '' })
-        # The app's route is published through the site's ingress controller. Without one, the
-        # Ingress is created but nothing serves it, and the app is reached through port-forward.
-        ingressClassName                   = $IngressClassName
-        ingressTlsSecretName               = $(if ($ingressAddress) { $IngressTlsSecretName } else { '' })
+        # The app's route is published through the site's Gateway, on its https listener. With no
+        # Gateway, the Recipe creates no route.
+        gatewayName                        = $(if ($gatewayPresent) { $GatewayName } else { '' })
+        ingressTlsSecretName               = $IngressTlsSecretName
     }
     $temporaryFiles += $recipePackParameters
     Invoke-Checked 'rad deploy recipe pack' {
         rad deploy (Join-Path $LibraryRecipePackRoot 'azure-local.bicep') `
             --workspace $WorkspaceName `
             --group $RadiusGroup `
-            --environment bootstrap `
+            --environment $bootstrapEnvironment `
             --parameters "@$recipePackParameters"
     }
 
@@ -531,7 +586,7 @@ try {
         Write-Host "==> Creating the Environment (first pass, no registry credentials)" -ForegroundColor Cyan
         Invoke-Checked 'rad deploy environment' {
             rad deploy deploy/environments/azurelocal.bicep `
-                --workspace $WorkspaceName --group $RadiusGroup --environment bootstrap `
+                --workspace $WorkspaceName --group $RadiusGroup --environment $bootstrapEnvironment `
                 --parameters namespace=$ApplicationNamespace
         }
     }
@@ -557,7 +612,7 @@ try {
         rad deploy deploy/environments/azurelocal.bicep `
             --workspace $WorkspaceName `
             --group $RadiusGroup `
-            --environment bootstrap `
+            --environment $bootstrapEnvironment `
             --parameters namespace=$ApplicationNamespace `
             --parameters bicepSettingsId=$bicepSettingsId
     }
@@ -702,9 +757,23 @@ try {
         kubectl rollout status deployment --namespace $ApplicationNamespace --context $KubeContext `
             --timeout="${RolloutTimeoutSeconds}s" | Out-Null
     }
+
+    # The route is published only once the Gateway has attached it to its https listener, and the
+    # app is reachable only once its address answers for it, at the host users open, with the site
+    # CA's certificate.
+    if ($gatewayPresent) {
+        Write-Host "==> Checking the app's route on Gateway '$ApplicationNamespace/$GatewayName' (https)" -ForegroundColor Cyan
+        Wait-OmsRoutesAccepted -KubeContext $KubeContext -Namespace $ApplicationNamespace -GatewayNamespace $ApplicationNamespace `
+            -GatewayName $GatewayName -SectionName 'https' -Name 'web'
+        $siteCa = Get-OmsSecretValue -KubeContext $KubeContext -Namespace $ApplicationNamespace -Name $SiteCaSecretName -Key 'ca.crt'
+        [void](Assert-OmsAppEndpoint -Address $ingressAddress -HostName ([uri]$appOrigin).Host -CaPem $siteCa)
+    }
     Write-Host "`nDeployed to Azure Local (AKS Arc)." -ForegroundColor Green
-    if ($ingressAddress) {
-        Write-Host "Open the orders app: https://$ingressAddress"
+    if ($gatewayPresent) {
+        Write-Host "Open the orders app: $appOrigin"
+        if (([uri]$appOrigin).Host -ne $ingressAddress) {
+            Write-Host "  ($(([uri]$appOrigin).Host) must resolve to the Gateway's address, $ingressAddress, in the site's DNS)"
+        }
         Write-Host "Sign in with the account name of an AD user in the app's groups, such as oms-demo, not name@domain."
     }
     else {

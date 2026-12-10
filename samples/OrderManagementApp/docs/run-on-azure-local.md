@@ -36,6 +36,24 @@ A service briefly fails requests while it restarts with a new database password;
 key changes with no downtime. To bring a secret that already lives in Azure to the site, keep it in
 Key Vault and sync it as [key-vault-sync.yaml](../infra/azurelocal/key-vault-sync.yaml) shows.
 
+## Gateway API CRDs
+
+The app is published through [Envoy Gateway](https://gateway.envoyproxy.io/) v1.9.4 and the
+Gateway API. The Ingress step installs the Gateway API v1.6.1 CRDs when the cluster has none, and
+updates them only when it installed them itself. CRDs another installer manages are used as they
+are when they're all of one Gateway API 1.6 release and one channel, and serve GatewayClass,
+Gateway and HTTPRoute at `v1` and ReferenceGrant at `v1beta1`, the versions Envoy Gateway's
+controller reads; Envoy Gateway then uses them, as its
+[Helm install](https://gateway.envoyproxy.io/v1.9/install/install-helm/) describes. Any other set,
+or another Envoy Gateway on the cluster, stops the step before it changes anything, and the message
+lists each CRD with its version, channel and manager. The step never takes over a field another
+installer manages: it applies each set of CRDs, Gateway API's and Envoy Gateway's own, with a
+server-side dry run first, and stops with nothing changed on a conflict, naming the fields and the
+manager that holds them. Gateway API's safe-upgrades admission policy isn't installed: Envoy
+Gateway's chart renders it only with its CRDs, which the sample installs apart from the chart. For
+this and the other checks the steps make, see
+[Azure Local: if a step stops](./troubleshooting.md#azure-local-if-a-step-stops).
+
 ## For production
 
 See the production list in the [README](../README.md#deploy-to-azure-local).

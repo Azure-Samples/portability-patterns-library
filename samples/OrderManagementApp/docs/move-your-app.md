@@ -78,11 +78,12 @@ sample uses them as they are.
 | SQL | [azuresql-database.bicep](../../../recipes/sql-database/azure/azure-sql/azuresql-database.bicep) | [mssql-database.bicep](../../../recipes/sql-database/azure-local/sql-server/mssql-database.bicep) |
 | PostgreSQL | [postgres-flexible-database.bicep](../../../recipes/postgresql-database/azure/flexible-server/postgres-flexible-database.bicep) | [cloudnative-pg/postgres-database.bicep](../../../recipes/postgresql-database/azure-local/cloudnative-pg/postgres-database.bicep), or [postgres/postgres-database.bicep](../../../recipes/postgresql-database/azure-local/postgres/postgres-database.bicep) |
 | Containers | [kubernetes-containers.bicep](../../../recipes/kubernetes/kubernetes-containers.bicep) (shared) | same |
-| Routes (what users reach) | [kubernetes-routes.bicep](../../../recipes/kubernetes/kubernetes-routes.bicep) (shared): an Ingress for the platform's ingress class | same |
+| Routes (what users reach) | [kubernetes-gateway-routes.bicep](../../../recipes/kubernetes/kubernetes-gateway-routes.bicep) (shared): an HTTPRoute for the platform's Gateway | same |
 
 A container is only reachable from outside the cluster through a route the app declares. In this
 sample that's one route, `web`, from `/` to the API; the inventory service and the processor have
-none. The Recipe Pack decides how routes are published: ingress class, host name, certificate.
+none. The Recipe Pack decides how routes are published: which Gateway, host name, and whether its
+HTTPS listener serves them.
 
 On Azure a Recipe asks the cloud for a managed service. On Azure Local the queue and PostgreSQL
 Recipes declare a cluster that an operator runs ([Operators on Azure Local](../infra/azurelocal/operators/README.md)).

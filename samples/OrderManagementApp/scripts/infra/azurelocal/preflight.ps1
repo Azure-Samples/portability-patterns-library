@@ -162,6 +162,7 @@ if ($signedIn) {
                     $kubernetes = Resolve-OmsKubernetesVersion -SubscriptionId $s.SubscriptionId -ResourceGroup $s.ResourceGroup `
                         -ClusterName $s.ClusterName -CustomLocationId $customLocation.id -KubernetesVersion $s.KubernetesVersion
                     if (-not $kubernetes.Offered) { Add-Result Azure 'Kubernetes version' FAIL "the instance doesn't offer $($kubernetes.Version); it offers $($kubernetes.Ready -join ', '). Change KubernetesVersion in the Cluster settings, or leave it empty" }
+                    elseif (-not $kubernetes.Supported) { Add-Result Azure 'Kubernetes version' FAIL "$($kubernetes.Version) ($($kubernetes.Reason)) isn't one Envoy Gateway, which the Ingress step installs, supports ($((Get-OmsIngressKubernetesVersions) -join ', ')); see docs/azure-local-settings.md" }
                     elseif ($kubernetes.Tested) { Add-Result Azure 'Kubernetes version' PASS "$($kubernetes.Version) ($($kubernetes.Reason))" }
                     else { Add-Result Azure 'Kubernetes version' WARN "$($kubernetes.Version) ($($kubernetes.Reason)); this sample wasn't tested on it" }
                 }
@@ -388,6 +389,16 @@ else {
             $workers = @($nodes.items | Where-Object { -not $_.metadata.labels.'node-role.kubernetes.io/control-plane' })
             if ($workers.Count -ge 3) { Add-Result Cluster 'Workers' PASS "$($workers.Count)" }
             else { Add-Result Cluster 'Workers' WARN "$($workers.Count); with fewer than 3, replicas share a worker and losing it takes the queue or a database down" }
+
+            # The cluster as it runs now: the Ingress step stops on a version Envoy Gateway doesn't
+            # support, and the Cluster step doesn't change the version of a cluster that exists.
+            if ('Ingress' -notin $Skip) {
+                $server = (Invoke-Kubectl version --output json | Out-String | ConvertFrom-Json).serverVersion
+                $serverMinor = "$($server.major).$($server.minor -replace '\D', '')"
+                $supported = Get-OmsIngressKubernetesVersions
+                if ($serverMinor -in $supported) { Add-Result Cluster 'Kubernetes version for the Ingress step' PASS $server.gitVersion }
+                else { Add-Result Cluster 'Kubernetes version for the Ingress step' FAIL "$($server.gitVersion); Envoy Gateway supports $($supported -join ', '). Set the site up on a new cluster that runs one of them (docs/azure-local-settings.md)" }
+            }
 
             # The connected registry is installed from Azure, which can't check these; a wrong value
             # only fails once the extension is half installed.

@@ -120,7 +120,7 @@ function Start-OmsDatabaseSetup {
 }
 
 # Applies the sample's network policies: deny all traffic into the application's pods except what
-# each service needs. $IngressNamespace is where the ingress controller runs; $MonitoringNamespace,
+# each service needs. $IngressNamespace is where the Gateway's proxies run; $MonitoringNamespace,
 # when given, may scrape the backing services' metrics.
 function Set-OmsNetworkPolicy {
     param(

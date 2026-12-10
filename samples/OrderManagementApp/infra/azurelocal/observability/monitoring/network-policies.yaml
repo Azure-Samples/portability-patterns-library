@@ -2,8 +2,10 @@
 # (Loki, Tempo, Prometheus, Alertmanager), so only what needs each one may reach it:
 #   - the OpenTelemetry Collector: OTLP from any namespace, since that's where the app sends;
 #   - Loki and Tempo: the collector writes, Grafana reads;
-#   - Prometheus and Alertmanager: Grafana, and the ingress controller (namespace ingress-nginx);
-#   - Grafana: the ingress controller, which serves it at /grafana;
+#   - Prometheus and Alertmanager: Grafana, and the Gateway's Envoy proxy (namespace envoy-gateway-system,
+#     which provision-observability.ps1 replaces with its -IngressNamespace; it finds the three
+#     selectors by their line, so they stay in block style);
+#   - Grafana: the Gateway's Envoy proxy, which serves it at /grafana;
 #   - every pod: Prometheus, for its metrics, and Prometheus also sends Alertmanager its alerts.
 # Kubelet health probes aren't affected. node-exporter runs on the host network, which these don't
 # cover. Applied with the rest of this folder by provision-observability.ps1.
@@ -105,7 +107,8 @@ spec:
         - podSelector:
             matchLabels: { app.kubernetes.io/name: grafana }
         - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+            matchLabels:
+              kubernetes.io/metadata.name: envoy-gateway-system
       ports:
         - { port: 9090, protocol: TCP }
 ---
@@ -123,7 +126,8 @@ spec:
         - podSelector:
             matchLabels: { app.kubernetes.io/name: grafana }
         - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+            matchLabels:
+              kubernetes.io/metadata.name: envoy-gateway-system
       ports:
         - { port: 9093, protocol: TCP }
     # Replicas gossip silences and notifications to each other.
@@ -146,6 +150,7 @@ spec:
   ingress:
     - from:
         - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+            matchLabels:
+              kubernetes.io/metadata.name: envoy-gateway-system
       ports:
         - { port: 3000, protocol: TCP }
