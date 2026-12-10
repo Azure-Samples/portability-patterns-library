@@ -457,6 +457,7 @@ function Invoke-OmsCheckPod {
     try {
         $started = Get-Date
         $result = $null
+        $uid = $null
         while (-not $result) {
             Start-Sleep -Seconds 5
             $elapsed = ((Get-Date) - $started).TotalSeconds
@@ -467,6 +468,7 @@ function Invoke-OmsCheckPod {
             }
             if (-not $json) { $result = @{ ExitCode = -1; Reason = 'the Pod was deleted' }; break }
             $state = $json | Out-String | ConvertFrom-Json
+            $uid = $state.metadata.uid
             $container = @($state.status.containerStatuses)[0]
             $waiting = $container.state.waiting
             if ($container.state.terminated) {
@@ -490,8 +492,10 @@ function Invoke-OmsCheckPod {
         }
         $log = kubectl logs $name --namespace $Namespace --context $KubeContext --tail 40 2>$null
         $result.Log = if ($LASTEXITCODE -eq 0) { (@($log) -join "`n").Trim() } else { '' }
+        # This Pod's events only: an earlier Pod of the same name, deleted above, leaves its events
+        # for an hour, and its 401 isn't this one's answer.
         $events = kubectl get events --namespace $Namespace --context $KubeContext --output json `
-            --field-selector "involvedObject.kind=Pod,involvedObject.name=$name" 2>$null
+            --field-selector "involvedObject.kind=Pod,involvedObject.name=$name$(if ($uid) { ",involvedObject.uid=$uid" })" 2>$null
         $result.Events = if ($LASTEXITCODE -eq 0 -and $events) {
             @(($events | Out-String | ConvertFrom-Json).items | Sort-Object { $_.lastTimestamp } |
                 ForEach-Object { "$($_.type) $($_.reason): $($_.message)" } | Select-Object -Unique -Last 10) -join "`n"
