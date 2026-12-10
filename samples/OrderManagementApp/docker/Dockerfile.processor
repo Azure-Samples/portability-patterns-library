@@ -15,7 +15,7 @@ COPY src/ src/
 RUN dotnet publish src/OrderManagement.Processor/OrderManagement.Processor.csproj -c Release -o /app --no-restore
 
 # A worker that serves HTTP only for its health probes, so it needs the ASP.NET Core runtime.
-FROM mcr.microsoft.com/dotnet/aspnet:10.0.15 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16 AS runtime
 WORKDIR /app
 COPY --from=build /app ./
 EXPOSE 8080

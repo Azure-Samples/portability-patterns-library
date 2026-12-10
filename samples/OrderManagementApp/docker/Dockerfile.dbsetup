@@ -15,7 +15,7 @@ COPY src/ src/
 RUN dotnet publish src/OrderManagement.DbSetup/OrderManagement.DbSetup.csproj -c Release -o /app --no-restore
 
 # A one-shot job that runs to completion before the services start.
-FROM mcr.microsoft.com/dotnet/runtime:10.0.15 AS runtime
+FROM mcr.microsoft.com/dotnet/runtime:10.0.16 AS runtime
 WORKDIR /app
 COPY --from=build /app ./
 
