@@ -168,8 +168,9 @@ try {
     $gatewayAnnotations = if ($gateway) { $gateway.metadata.annotations ?? @{} } else { @{} }
     # The app goes only on the https listener; the http listener is for the redirect to it. A Gateway
     # without one is from a provision-ingress.ps1 run that stopped before HTTPS.
-    if ($gatewayPresent -and (Get-OmsGatewayListenerState $KubeContext $IngressNamespace $GatewayName 'https') -eq 'Absent') {
-        throw "Gateway '$IngressNamespace/$GatewayName' has no https listener, and the app is published only over HTTPS: re-run scripts/infra/azure/provision-ingress.ps1, then deploy again."
+    $httpsProblem = if ($gatewayPresent) { Get-OmsHttpsListenerProblem $KubeContext $IngressNamespace $GatewayName }
+    if ($httpsProblem) {
+        throw "Gateway '$IngressNamespace/$GatewayName' $httpsProblem, and the app is published only over HTTPS: re-run scripts/infra/azure/provision-ingress.ps1, then deploy again."
     }
 
     # Check registry access before doing any expensive work. The Radius control plane pulls Recipes

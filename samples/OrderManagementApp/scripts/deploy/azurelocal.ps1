@@ -181,8 +181,11 @@ function New-RandomPassword([int]$Length = 32) {
 # Runs oras in the cluster, next to the connected registry, until it holds every artifact in
 # $Expected (reference => digest, or => '' for any digest), for up to -SyncTimeoutMinutes. It reaches
 # the registry on its ClusterIP with the pull secret and the registry CA. Returns Present, or Missing
-# when something is still not there, or still at another digest, at the end. Any other answer, such
-# as a rejected credential, stops it with the Pod's log, status and events, read before it's removed.
+# when something is still not there, or still at another digest, at the end. A registry that answers
+# 403 for a repository, or can't serve the oras image itself, counts as not there yet: both are how a
+# registry that stopped storing what it syncs shows, and the caller's restart clears it. Any other
+# answer, such as a rejected credential (401), stops it with the Pod's log, status and events, read
+# before it's removed.
 function Wait-RegistrySync([hashtable]$Expected) {
     $podName = 'oms-registry-sync'
     $script = @'
@@ -196,7 +199,7 @@ while :; do
       if [ -n "$expected" ] && [ "$digest" != "$expected" ]; then pending="$pending $reference"; fi
     else
       case "$digest" in
-        *"not found"*) pending="$pending $reference" ;;
+        *"not found"*|*"403"*|*[Ff]orbidden*) pending="$pending $reference" ;;
         *) echo "$reference: $digest" >&2; exit 1 ;;
       esac
     fi
@@ -245,6 +248,12 @@ done
         0 { return 'Present' }
         3 { return 'Missing' }
     }
+    # kubelet couldn't pull oras itself from the connected registry, for another reason than a
+    # rejected credential: the same fault as a missing artifact, which a restart clears.
+    if ($run.PullError -and "$($run.PullError)" -notmatch '\b401\b|unauthorized') {
+        Write-Host "    the connected registry didn't serve the oras image: $($run.PullError)" -ForegroundColor Yellow
+        return 'Missing'
+    }
     $evidence = (@("ended: $($run.Reason)", $run.PullError, $run.Events) | Where-Object { $_ }) -join "`n"
     $hint = if ("$($run.Log)`n$evidence" -match '\b401\b|unauthorized') {
         " The registry refused the credential in Secret '$ApplicationNamespace/$ImagePullSecretName' (HTTP 401): issue a new one with scripts/infra/azurelocal/connected-registry.ps1 -NewPullCredential (with up.ps1: Registry.NewPullCredential true in scripts/settings.json, for one run)."
@@ -265,8 +274,9 @@ try {
     # A Gateway without one is from a provision-ingress.ps1 run that stopped before HTTPS.
     $gatewayPresent = (Test-OmsResource $KubeContext '' 'crd' 'gateways.gateway.networking.k8s.io') -and
         (Test-OmsResource $KubeContext $ApplicationNamespace 'gateway' $GatewayName)
-    if ($gatewayPresent -and (Get-OmsGatewayListenerState $KubeContext $ApplicationNamespace $GatewayName 'https') -eq 'Absent') {
-        throw "Gateway '$ApplicationNamespace/$GatewayName' has no https listener, and the app is published only over HTTPS: re-run scripts/infra/azurelocal/provision-ingress.ps1 (setup-platform.ps1, Ingress step), then deploy again."
+    $httpsProblem = if ($gatewayPresent) { Get-OmsHttpsListenerProblem $KubeContext $ApplicationNamespace $GatewayName }
+    if ($httpsProblem) {
+        throw "Gateway '$ApplicationNamespace/$GatewayName' $httpsProblem, and the app is published only over HTTPS: re-run scripts/infra/azurelocal/provision-ingress.ps1 (setup-platform.ps1, Ingress step), then deploy again."
     }
 
     # ------------------------------------------------------------------------------------------

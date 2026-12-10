@@ -278,13 +278,20 @@ function Set-OmsRedirect([string]$Address) {
             throw
         }
         # Any other route on the http listener would answer its paths over plain HTTP instead of
-        # the redirect; the app's routes go only on https.
+        # the redirect; the app's routes go only on https. A parent reference reaches that listener
+        # as Gateway API resolves it: this Gateway (its kind, and its namespace, the route's when
+        # unset), then the listener by name, or, without one, by port (any port when unset).
         $routes = Invoke-Checked "reading the HTTPRoutes in '$ApplicationNamespace'" {
             kubectl get httproutes.gateway.networking.k8s.io --namespace $ApplicationNamespace --context $KubeContext --output json
         } | Out-String | ConvertFrom-Json
         $onHttp = @($routes.items | Where-Object {
                 $_.metadata.name -ne $redirectRouteName -and
-                @($_.spec.parentRefs | Where-Object { $_.name -eq $GatewayName -and (-not $_.sectionName -or $_.sectionName -eq 'http') })
+                @($_.spec.parentRefs | Where-Object {
+                        $_.name -eq $GatewayName -and
+                        (-not $_.kind -or $_.kind -eq 'Gateway') -and
+                        (-not $_.namespace -or $_.namespace -eq $ApplicationNamespace) -and
+                        ($_.sectionName -eq 'http' -or (-not $_.sectionName -and (-not $_.port -or "$($_.port)" -eq '80')))
+                    })
             } | ForEach-Object { $_.metadata.name })
         if ($onHttp) {
             throw "HTTPRoute $($onHttp -join ', ') in '$ApplicationNamespace' is on the http listener of Gateway '$GatewayName' and would answer plain HTTP instead of the redirect to HTTPS. Delete it (kubectl delete httproute $($onHttp -join ' ') --namespace $ApplicationNamespace --context $KubeContext), or move it to the https listener, then run this again."

@@ -415,7 +415,8 @@ function Set-OmsGatewayCertificate([string]$Issuer) {
         else { @(@{ op = 'add'; path = '/status/conditions/-'; value = $issuing }) }
         $patchFile = New-TemporaryFile
         try {
-            Set-Content -LiteralPath $patchFile.FullName -Value (ConvertTo-Json -InputObject $patch -Depth 5) -Encoding utf8NoBOM
+            # @(): an if's single-item array comes out unwrapped, and a JSON Patch must be an array.
+            Set-Content -LiteralPath $patchFile.FullName -Value (ConvertTo-Json -InputObject @($patch) -Depth 5) -Encoding utf8NoBOM
             kubectl patch certificates.cert-manager.io $IngressTlsSecretName --namespace $IngressNamespace --context $KubeContext `
                 --subresource=status --type=json --patch-file $patchFile.FullName | Out-Null
             $patched = $LASTEXITCODE -eq 0

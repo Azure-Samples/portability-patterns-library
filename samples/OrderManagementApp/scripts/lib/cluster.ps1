@@ -75,6 +75,18 @@ function Test-OmsGatewayListener([string]$KubeContext, [string]$Namespace, [stri
     (Get-OmsGatewayListenerState $KubeContext $Namespace $GatewayName $Listener) -eq 'Ready'
 }
 
+# What keeps the app off the Gateway's https listener, or nothing. The deploy scripts publish the app
+# only there, so it must exist and serve HTTPS on port 443: a listener with that name that serves
+# plain HTTP would publish the app unencrypted.
+function Get-OmsHttpsListenerProblem([string]$KubeContext, [string]$Namespace, [string]$GatewayName) {
+    $json = kubectl get gateway $GatewayName --namespace $Namespace --context $KubeContext --ignore-not-found --output json
+    if ($LASTEXITCODE -ne 0) { throw "Reading Gateway '$Namespace/$GatewayName' failed." }
+    if (-not "$json".Trim()) { return 'has no https listener' }
+    $listener = @((($json | Out-String) | ConvertFrom-Json).spec.listeners | Where-Object { $_.name -eq 'https' })[0]
+    if (-not $listener) { return 'has no https listener' }
+    if ($listener.protocol -ne 'HTTPS' -or "$($listener.port)" -ne '443') { return "has an https listener that serves $($listener.protocol) on port $($listener.port), not HTTPS on 443" }
+}
+
 # Waits until the Gateway's listener serves its current spec, and throws with what its controller
 # reports when it doesn't in time.
 function Wait-OmsGatewayListener([string]$KubeContext, [string]$Namespace, [string]$GatewayName, [string]$Listener, [int]$TimeoutSeconds = 600) {
@@ -319,8 +331,9 @@ function Assert-OmsAppEndpoint {
     if (-not (Assert-OmsEndpoint @target -Expect { param($r) $r.Status -ge 200 -and $r.Status -lt 300 } -Expected 'the app (2xx)')) {
         return $false
     }
-    [void](Assert-OmsEndpoint @target -Path '/config.json' -Expect { param($r) $r.Status -eq 200 } -Expected "the app's sign-in settings (200)")
-    [void](Assert-OmsEndpoint @target -Path '/api/orders' -Method POST -Expect { param($r) $r.Status -eq 401 } -Expected 'the API asking for sign-in (401)')
+    # Each check returns $false when the address stops answering: then the app wasn't checked.
+    if (-not (Assert-OmsEndpoint @target -Path '/config.json' -Expect { param($r) $r.Status -eq 200 } -Expected "the app's sign-in settings (200)")) { return $false }
+    if (-not (Assert-OmsEndpoint @target -Path '/api/orders' -Method POST -Expect { param($r) $r.Status -eq 401 } -Expected 'the API asking for sign-in (401)')) { return $false }
     $true
 }
 
