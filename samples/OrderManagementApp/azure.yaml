@@ -25,6 +25,8 @@
 #   azd env set USE_PRIVATE_ENDPOINTS true           # reach Blob Storage, Azure SQL and PostgreSQL through private endpoints,
 #                                                    # with their public access off; set false and re-run azd up to undo
 #   azd env set HUB_VIRTUAL_NETWORK_ID <resource-id> # peer the cluster's virtual network with a hub in the same subscription
+#   azd env set SHARED_WORKLOAD_IDENTITY true        # the API and the processor share one managed identity and service account
+#                                                    # instead of one each (off by default); see docs/authentication.md
 #   azd env set AKS_VNET_ADDRESS_PREFIX <cidr>       # the cluster's address ranges, fixed once it exists: virtual network
 #   azd env set AKS_POD_CIDR <cidr>                  # (default 10.224.0.0/16), pods (10.244.0.0/16), services (10.0.0.0/16)
 #   azd env set AKS_SERVICE_CIDR <cidr>              # and cluster DNS (default the tenth address of the service range).
@@ -65,11 +67,12 @@ hooks:
     run: |
       $ErrorActionPreference = 'Stop'
       $label = if ($env:DNS_LABEL) { $env:DNS_LABEL } else { "oms-$env:AZURE_ENV_NAME" }
+      $sharedIdentity = $env:SHARED_WORKLOAD_IDENTITY -eq 'true'
 
       ./scripts/infra/azure/provision-infra.ps1 -SkipTemplate `
         -SubscriptionId $env:AZURE_SUBSCRIPTION_ID -Location $env:AZURE_LOCATION `
         -ResourceGroup $env:resourceGroupName -ClusterName $env:clusterName -KubeContext $env:clusterName `
-        -RegistryName $env:registryName -WorkspaceName $env:AZURE_ENV_NAME
+        -RegistryName $env:registryName -WorkspaceName $env:AZURE_ENV_NAME -SharedWorkloadIdentity:$sharedIdentity
 
       $ingressArgs = @{ KubeContext = $env:clusterName; DnsLabel = $label }
       if ($env:PRIVATE_CA -eq 'true') { $ingressArgs.PrivateCa = $true }
@@ -82,6 +85,7 @@ hooks:
         InventoryAppName = "oms-inventory-$env:AZURE_ENV_NAME"
         ResourceGroup    = $env:resourceGroupName
         Location         = $env:AZURE_LOCATION
+        SharedWorkloadIdentity = $sharedIdentity
       }
       if ($env:SERVICE_MANAGEMENT_REFERENCE) { $identityArgs.ServiceManagementReference = $env:SERVICE_MANAGEMENT_REFERENCE }
       ./scripts/infra/azure/configure-app-identity.ps1 @identityArgs
@@ -102,6 +106,7 @@ hooks:
         OrdersApiAppName            = "oms-api-$env:AZURE_ENV_NAME"
         OrdersSpaAppName            = "oms-spa-$env:AZURE_ENV_NAME"
         InventoryAppName            = "oms-inventory-$env:AZURE_ENV_NAME"
+        SharedWorkloadIdentity      = $env:SHARED_WORKLOAD_IDENTITY -eq 'true'
       }
       if ($env:SQL_LOCATION) { $deployArgs.SqlLocation = $env:SQL_LOCATION }
       if ($env:POSTGRES_LOCATION) { $deployArgs.PostgresLocation = $env:POSTGRES_LOCATION }

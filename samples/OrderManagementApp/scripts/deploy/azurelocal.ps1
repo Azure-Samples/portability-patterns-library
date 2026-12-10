@@ -22,6 +22,14 @@
     The RabbitMQ administrator is the platform's, not a workload's: this script generates its
     password once, into Secret -RabbitMqAdminSecretName, and the queue Recipes take it from there.
 
+    -SharedWorkloadIdentity, off by default, runs the API and the processor as one service account,
+    'shared', signing in to Keycloak as one client, workload-shared, instead of their own. Keycloak
+    must have that client and the service account must exist: run keycloak.ps1
+    -SharedWorkloadIdentity first, or set Common.SharedWorkloadIdentity in scripts/settings.json for
+    both. The client holds what both services need (send and receive on the queue, every inventory
+    role), so either can do what the other can: less least privilege. Each service keeps its own
+    database login, and the inventory service its own service account.
+
     Two registries are involved:
 
       * Push registry  - the Premium ACR in Azure (<acr-name>.azurecr.io). Images are built
@@ -81,6 +89,9 @@ param(
 
     # The application's services; each gets its own service account, Keycloak client and database user.
     [string[]]$Services = @('api', 'processor', 'inventory'),
+    # The API and the processor share one service account and Keycloak client instead of one each.
+    # Off by default; see the description.
+    [switch]$SharedWorkloadIdentity,
 
     # Database passwords, generated on site once, and the Secret that records the administrator
     # passwords the databases currently have.
@@ -122,10 +133,10 @@ param(
     [string]$IdentityNamespace = 'identity',
     [string]$KeycloakRelease = 'keycloak',
     [string]$KeycloakRealm = 'oms',
-    # Keycloak clients the services authenticate as, from infra/azurelocal/keycloak/realm.json:
-    # one per service, '{resource}' being the service's name. The inventory service accepts tokens
-    # issued for its own client.
-    [string]$WorkloadClientId = 'workload-{resource}',
+    # Keycloak clients the services authenticate as, from infra/azurelocal/keycloak/realm.json: one
+    # per service account, '{serviceAccount}' being the one a service runs as, named after the service
+    # unless it shares one. The inventory service accepts tokens issued for its own client.
+    [string]$WorkloadClientId = 'workload-{serviceAccount}',
     [string]$InventoryClientId = 'oms-inventory',
     [string]$IdentityCaSecretName = 'oms-identity-ca',
 
@@ -158,6 +169,7 @@ if (-not $ImageTag) {
 . (Join-Path $repoRoot 'scripts/lib/database.ps1')
 . (Join-Path $repoRoot 'scripts/lib/credentials.ps1')
 . (Join-Path $repoRoot 'scripts/lib/azure.ps1')
+. (Join-Path $repoRoot 'scripts/lib/shared-identity.ps1')
 Push-Location $repoRoot
 
 $temporaryFiles = @()
@@ -434,6 +446,13 @@ try {
         throw "Keycloak's certificate isn't from the site CA ('$IdentityCaSecretName' and '$SiteCaSecretName' in '$ApplicationNamespace' differ). Run scripts/infra/azurelocal/keycloak.ps1 with its default -CertificateIssuer."
     }
     Write-Host "==> Tokens from $oauthIssuer" -ForegroundColor Cyan
+    $serviceAccountNames = Get-OmsServiceAccountNames $SharedWorkloadIdentity
+    if ($SharedWorkloadIdentity) {
+        if (-not (Test-OmsResource $KubeContext $ApplicationNamespace 'serviceaccount' $OmsSharedServiceAccountName)) {
+            throw "No service account '$OmsSharedServiceAccountName' in '$ApplicationNamespace' for the shared identity. Run scripts/infra/azurelocal/keycloak.ps1 -SharedWorkloadIdentity."
+        }
+        Write-Host "    $($OmsSharedWorkloadNames -join ' and ') share service account '$OmsSharedServiceAccountName' and its Keycloak client" -ForegroundColor DarkGray
+    }
 
     # The broker administrator, generated once and kept: a new password would lock out the broker's
     # existing administrator. Workloads never use it; they sign in with their Keycloak tokens.
@@ -494,8 +513,9 @@ try {
         oauthCaSecretName                  = $IdentityCaSecretName
         oauthClientId                      = $WorkloadClientId
         rabbitMqAdminCredentialsSecretName = $RabbitMqAdminSecretName
-        # Each service runs as its own service account, named after it.
+        # Each service runs as its own service account, named after it, unless it shares one.
         serviceAccountName                 = '{resource}'
+        serviceAccountNames                = $serviceAccountNames
         # Each service's database password, written by this script after the database setup job.
         containerEnvFromSecrets            = @('{resource}-db-credentials')
         sqlServerEdition                   = $SqlServerEdition

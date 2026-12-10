@@ -16,4 +16,10 @@
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
   </ItemGroup>
 
+  <!-- Patched transitive dependencies required by Microsoft.Data.SqlClient and Microsoft.Extensions. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageReference Include="System.Text.Json" Version="11.0.1" />
+  </ItemGroup>
+
 </Project>

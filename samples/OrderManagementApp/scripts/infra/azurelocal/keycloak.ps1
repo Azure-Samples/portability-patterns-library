@@ -44,6 +44,15 @@
     provision-operators.ps1 (CloudNativePG) and provision-object-store.ps1 (where the database backs
     up).
 
+.PARAMETER SharedWorkloadIdentity
+    Off by default: each service has its own client, workload-<service>, trusting its own service
+    account. On, the API and the processor share one: the realm gets the client workload-shared from
+    realm-shared-workload.json in place of workload-api and workload-processor, trusting the one
+    service account 'shared' this script creates in -ApplicationNamespace. That client has the
+    audiences, RabbitMQ scopes and inventory roles of both, so either service can do what the other
+    can: less least privilege. Deploy the app with the same setting (deploy/azurelocal.ps1
+    -SharedWorkloadIdentity), or set Common.SharedWorkloadIdentity in scripts/settings.json.
+
 .PARAMETER Availability
     How Keycloak's database runs: 'high' (the default), a CloudNativePG cluster that fails over and
     backs up; 'standard', one PostgreSQL StatefulSet with no backups. Set it once, as
@@ -121,13 +130,17 @@ param(
 
     # Accept the cluster's default issuer, https://kubernetes.default.svc.cluster.local, on a cluster
     # created without workload identity. Keycloak gets the signing keys from the API server either way.
-    [switch]$AllowInClusterIssuer
+    [switch]$AllowInClusterIssuer,
+
+    # One client and service account for the API and the processor instead of one each. Off by default.
+    [switch]$SharedWorkloadIdentity
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 . (Join-Path $repoRoot 'scripts/lib/common.ps1')
 . (Join-Path $repoRoot 'scripts/lib/cluster.ps1')
+. (Join-Path $repoRoot 'scripts/lib/shared-identity.ps1')
 
 # Names fixed by the files in infra/azurelocal/keycloak.
 $Namespace = 'identity'
@@ -156,6 +169,19 @@ function Get-SecretValue([string]$Name, [string]$Key) {
     Get-OmsSecretValue -KubeContext $KubeContext -Namespace $Namespace -Name $Name -Key $Key
 }
 
+# With -SharedWorkloadIdentity, the clients of the services that share an identity, and their service
+# account users, are replaced in a copy of realm.json by the one client in realm-shared-workload.json.
+# keycloak-config-cli then removes the clients it created before and are no longer there, and the
+# other way round when the setting is turned off again.
+function Set-SharedWorkloadClient([string]$RealmFile) {
+    $realm = Get-Content $RealmFile -Raw | ConvertFrom-Json -AsHashtable
+    $shared = Get-Content (Join-Path $keycloakDir 'realm-shared-workload.json') -Raw | ConvertFrom-Json -AsHashtable
+    $replaced = @($OmsSharedWorkloadNames | ForEach-Object { "workload-$_" })
+    $realm.clients = @($realm.clients | Where-Object { $_.clientId -notin $replaced }) + @($shared.clients)
+    $realm.users = @($realm.users | Where-Object { $_.serviceAccountClientId -notin $replaced }) + @($shared.users)
+    [IO.File]::WriteAllText($RealmFile, ($realm | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
+}
+
 # Renders infra/azurelocal/keycloak and the database file for -Availability through a kustomize
 # overlay, in a copy of the folder: the overlay points the images at -Registry, and records
 # Keycloak's address on its pods, so a changed address rolls them (Keycloak reads it only at start).
@@ -164,6 +190,7 @@ function Get-KeycloakManifest([string]$KeycloakUrl) {
     New-Item -ItemType Directory -Path $workDir | Out-Null
     try {
         Copy-Item -Path $keycloakDir -Destination (Join-Path $workDir 'keycloak') -Recurse
+        if ($SharedWorkloadIdentity) { Set-SharedWorkloadClient (Join-Path $workDir 'keycloak/realm.json') }
 
         $overlay = [ordered]@{
             apiVersion = 'kustomize.config.k8s.io/v1beta1'
@@ -538,11 +565,16 @@ The certificate names $(if ($name -eq $TlsSecretName) { "Keycloak's address $key
 
     # Workloads need the certificate authority they check Keycloak against in their own namespace.
     # Each service's identity is its own service account there, which the container Recipe creates
-    # and the realm's workload-<service> clients trust.
+    # and the realm's workload-<service> clients trust. A service account services share is created
+    # here instead.
     Write-Host "==> Preparing namespace $ApplicationNamespace for workloads" -ForegroundColor Cyan
 
     kubectl --context $KubeContext create namespace $ApplicationNamespace `
         --dry-run=client --output yaml | kubectl --context $KubeContext apply -f - | Out-Null
+    if ($SharedWorkloadIdentity) {
+        Set-OmsServiceAccount -KubeContext $KubeContext -Namespace $ApplicationNamespace -Name $OmsSharedServiceAccountName
+        Write-Host "    serviceaccount/$OmsSharedServiceAccountName, shared by $($OmsSharedWorkloadNames -join ' and ')" -ForegroundColor DarkGray
+    }
 
     # Keycloak serves a certificate issued by a CA the cluster does not know, so the workload and
     # RabbitMQ both need that CA. Publishing the issuer rather than the serving certificate is what
@@ -559,7 +591,12 @@ The certificate names $(if ($name -eq $TlsSecretName) { "Keycloak's address $key
     Write-Host "Keycloak realm   : $issuerUrl"
     Write-Host "Directory        : ${ldapScheme}://${AdServer}:${ldapPort} ($usersDn)"
     Write-Host "Cluster issuer   : $issuer"
-    Write-Host "Workload clients : workload-<service>, for service accounts ${ApplicationNamespace}:<service>"
+    if ($SharedWorkloadIdentity) {
+        Write-Host "Workload clients : workload-$OmsSharedServiceAccountName, shared by $($OmsSharedWorkloadNames -join ' and '), for service account ${ApplicationNamespace}:$OmsSharedServiceAccountName"
+    }
+    else {
+        Write-Host "Workload clients : workload-<service>, for service accounts ${ApplicationNamespace}:<service>"
+    }
     Write-Host "Issuer CA secret : $WorkloadCaSecretName (namespace $ApplicationNamespace)"
     Write-Host "Grafana client   : grafana, for $GrafanaOrigin (secret $Namespace/grafana-oauth)"
     Write-Host ''

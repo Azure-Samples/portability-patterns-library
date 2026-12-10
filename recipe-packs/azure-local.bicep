@@ -13,9 +13,11 @@
 // Identity: an identity provider on site (Keycloak in the samples), a required part of the platform,
 // trusts the cluster's own ServiceAccount issuer, so token exchange never leaves the site. Each
 // service runs as its own service account and authenticates as its own client: {resource} in
-// serviceAccountName and oauthClientId is the container resource name. The queue accepts only those
-// tokens from workloads; its administrator, from an existing Secret, serves the operators and the
-// management interface.
+// serviceAccountName and oauthClientId is the container resource name. Services named in
+// serviceAccountNames instead share a service account the platform created, and with it one client:
+// {serviceAccount} in oauthClientId is the service account a container runs as. The queue accepts
+// only those tokens from workloads; its administrator, from an existing Secret, serves the
+// operators and the management interface.
 //
 // Credentials that can't come from that identity, such as each service's database password, are
 // generated on site and reach the service through containerEnvFromSecrets.
@@ -151,11 +153,18 @@ param oauthTokenEndpoint string = ''
 @description('Existing Secret in the application namespace holding the identity provider CA under `ca.crt`.')
 param oauthCaSecretName string = ''
 
-@description('Client at the identity provider each workload authenticates as, published to pods as IDENTITY_CLIENT_ID. May contain {resource}.')
+@description('Client at the identity provider each workload authenticates as, published to pods as IDENTITY_CLIENT_ID. May contain {resource} or {serviceAccount}.')
 param oauthClientId string
 
 @description('Kubernetes service account each workload runs as; the identity provider trusts it for that client. May contain {resource}.')
 param serviceAccountName string = '{resource}'
+
+@description('''
+Service account of particular containers, by container resource name, instead of serviceAccountName:
+for example one that several services share, with one identity provider client. The platform
+creates it; the Recipe doesn't. Empty: every service its own.
+''')
+param serviceAccountNames object = {}
 
 @description('Ingress class that publishes the application\'s routes on the site network.')
 param ingressClassName string = 'nginx'
@@ -254,6 +263,7 @@ var containerPlatformParameters = union(
   connectionParameters,
   {
     serviceAccountName: serviceAccountName
+    serviceAccountNames: serviceAccountNames
     serviceCertificateIssuer: certificateIssuer
     platformPodVolumes: concat(identityProviderVolumes, siteCaVolumes)
     containerVolumeMounts: concat(identityProviderMounts, siteCaMounts)

@@ -11,8 +11,17 @@
     It then performs the imperative follow-up that has no declarative equivalent:
       * fetches cluster credentials as context -KubeContext
       * creates the application namespace and the annotated service account of the database setup
-        job (the services' own service accounts come from the container Recipe)
+        job (the services' own service accounts come from the container Recipe), and with
+        -SharedWorkloadIdentity the one the API and the processor share
       * installs the Radius control plane
+
+    -SharedWorkloadIdentity, off by default, shows one user-assigned identity shared by several
+    workloads: the API and the processor run as one service account, 'shared', with one identity,
+    <IdentityPrefix>-shared, and one federated credential, instead of their own. That identity gets
+    the rights of both (queue send and receive, object storage, their database rights and inventory
+    roles), so each of the two can do what the other can: less least privilege. Pass the same switch
+    to configure-app-identity.ps1 and scripts/deploy/azure.ps1, or set Common.SharedWorkloadIdentity
+    in scripts/settings.json for all three.
 
     Run this once per environment. It is idempotent, so re-running it is safe, and it takes no
     interactive input, so an Azure DevOps AzureCLI@2 task can call it unchanged.
@@ -48,6 +57,9 @@ param(
     [Parameter(Mandatory = $true)][string]$KubeContext,
     [string]$IdentityPrefix = 'id-oms',
     [string[]]$WorkloadNames = @('api', 'processor', 'inventory'),
+    # The API and the processor share one identity and service account instead of one each. Off by
+    # default; see the description.
+    [switch]$SharedWorkloadIdentity,
     [string]$DatabaseAdminServiceAccountName = 'dbsetup',
     [string]$AlertEmail = '',
     [string]$RadiusIdentityName = 'bcd-radius-identity',
@@ -98,6 +110,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 . (Join-Path $repoRoot 'scripts/lib/common.ps1')
+. (Join-Path $repoRoot 'scripts/lib/shared-identity.ps1')
 Push-Location $repoRoot
 
 try {
@@ -157,6 +170,9 @@ try {
             registryName                    = $RegistryName
             identityPrefix                  = $IdentityPrefix
             workloadNames                   = @($WorkloadNames)
+            sharedWorkloadIdentity          = [bool]$SharedWorkloadIdentity
+            sharedWorkloadNames             = @($OmsSharedWorkloadNames)
+            sharedWorkloadIdentityName      = $OmsSharedServiceAccountName
             databaseAdminServiceAccountName = $DatabaseAdminServiceAccountName
             alertEmail                      = $AlertEmail
             radiusIdentityName              = $RadiusIdentityName
@@ -245,6 +261,19 @@ metadata:
 "@ | kubectl apply --context $KubeContext -f - | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Creating namespace '$AppNamespace' and its database setup service account failed." }
 
+    # With a shared identity, the service account the API and the processor run as is the platform's
+    # too: the Recipe creates one per service only. The webhook reads the shared identity from it.
+    if ($SharedWorkloadIdentity) {
+        $sharedClientId = Invoke-Checked "az identity show $IdentityPrefix-$OmsSharedServiceAccountName" {
+            az identity show --resource-group $ResourceGroup --name "$IdentityPrefix-$OmsSharedServiceAccountName" --query clientId --output tsv
+        }
+        Write-Host "==> Creating service account '$OmsSharedServiceAccountName', shared by $($OmsSharedWorkloadNames -join ' and ')" -ForegroundColor Cyan
+        Set-OmsServiceAccount -KubeContext $KubeContext -Namespace $AppNamespace -Name $OmsSharedServiceAccountName -Annotations @{
+            'azure.workload.identity/client-id' = $sharedClientId
+            'azure.workload.identity/tenant-id' = $tenantId
+        }
+    }
+
     if (-not $SkipRadiusInstall) {
         # The Radius CLI needs an identity with no Entra groups, or the Kubernetes aggregated API
         # proxy rejects its requests with HTTP 431, including the readiness check at the end of
@@ -306,7 +335,9 @@ metadata:
     Write-Host "Registry         : $registryLoginServer"
     Write-Host "OIDC issuer      : $oidcIssuer"
     Write-Host "Namespace        : $AppNamespace"
-    Write-Host "Identities       : $(($WorkloadNames | ForEach-Object { "$IdentityPrefix-$_" }) -join ', '), $IdentityPrefix-db-admin"
+    $identityNames = @($WorkloadNames | Where-Object { -not $SharedWorkloadIdentity -or $_ -notin $OmsSharedWorkloadNames }) +
+        @(if ($SharedWorkloadIdentity) { "$OmsSharedServiceAccountName ($($OmsSharedWorkloadNames -join ', '))" }) + 'db-admin'
+    Write-Host "Identities       : $(($identityNames | ForEach-Object { "$IdentityPrefix-$_" }) -join ', ')"
     Write-Host ""
     Write-Host "Radius control-plane identity (Recipes -> Azure ARM):"
     Write-Host "  Name           : $RadiusIdentityName"
