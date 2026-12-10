@@ -24,7 +24,7 @@ On Azure, users sign in to web apps and APIs through Microsoft Entra ID: app reg
 4. **App roles recreated** in Keycloak, and granted to Active Directory groups.
 5. **Tokens with the same claims as Entra:** `aud`, `scp`, `roles` and `oid`. The sample doesn't read claims only Entra issues, such as `tid`. An app that does would need to replace them or change its code.
 6. **Sign-in settings per target,** set by the deployment, not the build. Microsoft.Identity.Web gets the authority and metadata address, and MSAL gets the identity provider's host in its known authorities.
-7. **No Entra-only features.** The sample doesn't use Microsoft Graph, Conditional Access, guest users or admin consent. An app that does would need another way to provide them.
+7. **No Entra-only features in the app.** The browser app and API don't call Microsoft Graph at runtime, and they don't use Conditional Access, guest users or admin consent. An app that does would need another way to provide them. The sample's setup on Azure is separate from the app: [configure-app-identity.ps1](../../samples/OrderManagementApp/scripts/infra/azure/configure-app-identity.ps1) assigns the app roles through Microsoft Graph's REST API. On Azure Local, the Keycloak realm configuration grants the roles to Active Directory groups instead.
 
 How Entra concepts map to Keycloak, and the sample's code and configuration for each step: [Keycloak with Active Directory](./alternatives/keycloak.md).
 

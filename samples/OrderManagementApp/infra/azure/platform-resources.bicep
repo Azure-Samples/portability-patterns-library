@@ -298,7 +298,7 @@ resource clusterSubnetAssignment 'Microsoft.Authorization/roleAssignments@2022-0
   }
 }
 
-resource cluster 'Microsoft.ContainerService/managedClusters@2025-04-01' = {
+resource cluster 'Microsoft.ContainerService/managedClusters@2026-03-01' = {
   name: clusterName
   location: location
   tags: tags
@@ -363,10 +363,25 @@ resource cluster 'Microsoft.ContainerService/managedClusters@2025-04-01' = {
       // Outbound through the NAT gateway on the node subnet, not the load balancer.
       outboundType: 'userAssignedNATGateway'
     }
-    // Managed NGINX ingress (app routing add-on): how applications are published to users.
+    // How applications are published to users: the Gateway API, with the CRDs AKS manages and the
+    // application routing add-on's Istio implementation (GatewayClass approuting-istio), which
+    // scripts/infra/azure/provision-ingress.ps1 sets the app's Gateway up on. As
+    // https://learn.microsoft.com/azure/aks/app-routing-gateway-api shows for this API version, it
+    // doesn't set webAppRouting.enabled, which turns on the add-on's managed NGINX; its default NGINX
+    // controller is None as well, so none is created in any case.
     ingressProfile: {
+      gatewayAPI: {
+        installation: 'Standard'
+      }
       webAppRouting: {
-        enabled: true
+        nginx: {
+          defaultIngressControllerType: 'None'
+        }
+        gatewayAPIImplementations: {
+          appRoutingIstio: {
+            mode: 'Enabled'
+          }
+        }
       }
     }
     // Security patches for the nodes' OS arrive as new node images, which AKS applies by itself in

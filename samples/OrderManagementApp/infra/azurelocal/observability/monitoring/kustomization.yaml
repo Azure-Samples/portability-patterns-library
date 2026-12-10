@@ -5,8 +5,8 @@
 #   kubectl apply -k infra/azurelocal/observability/monitoring
 #
 # The app's namespace (oms-azurelocal), Keycloak's (identity) and cert-manager's (cert-manager) are
-# written in the ServiceMonitor and PodMonitors; the script replaces them when your site uses others.
-# network-policies.yaml names the ingress controller's namespace, ingress-nginx.
+# written in the ServiceMonitor and PodMonitors, and the Envoy proxies' (envoy-gateway-system) in
+# network-policies.yaml; the script replaces them when your site uses others.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

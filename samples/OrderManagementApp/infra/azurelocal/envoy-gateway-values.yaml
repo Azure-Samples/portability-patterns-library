@@ -1,0 +1,46 @@
+# Helm values for the Envoy Gateway chart on Azure Local: the Gateway API controller that gives the
+# app an HTTPS address on the site network. The chart comes from Docker Hub; the images from the
+# connected registry. The CRDs are installed apart from the chart, as Envoy Gateway's Helm install
+# describes (https://gateway.envoyproxy.io/v1.9/install/install-helm/), before the chart and before
+# each chart upgrade. provision-ingress.ps1 does it, after checking the cluster's Kubernetes version
+# and its Gateway API CRDs:
+#
+#   - no Gateway API CRDs, or only ones it installed: it applies the Gateway API CRDs from the CRD
+#     chart (the experimental channel on a new cluster, otherwise keeping the channel the cluster
+#     has), as field manager oms-gateway-api;
+#   - Gateway API CRDs another installer manages, all of v1.6 and one channel, serving GatewayClass,
+#     Gateway and HTTPRoute at v1 and ReferenceGrant at v1beta1: it uses them as they are;
+#   - anything else: it stops before changing anything.
+#
+# Then it applies Envoy Gateway's own CRDs, as the same field manager, and installs the chart. It
+# never takes over a field another installer manages: a server-side dry run of each set of CRDs
+# comes first, and a conflict stops it with nothing changed. By hand, on a new cluster:
+#
+#   helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm --version v1.9.4 `
+#     --set crds.gatewayAPI.enabled=true --set crds.gatewayAPI.channel=experimental `
+#     --set crds.envoyGateway.enabled=false `
+#     | kubectl apply --server-side --field-manager oms-gateway-api -f -
+#   helm template eg-crds oci://docker.io/envoyproxy/gateway-crds-helm --version v1.9.4 `
+#     --set crds.gatewayAPI.enabled=false --set crds.envoyGateway.enabled=true `
+#     | kubectl apply --server-side --field-manager oms-gateway-api -f -
+#   helm upgrade --install eg oci://docker.io/envoyproxy/gateway-helm `
+#     --version v1.9.4 --namespace envoy-gateway-system --create-namespace `
+#     --values infra/azurelocal/envoy-gateway-values.yaml
+#
+# Change the marked values for your site first.
+
+# The CRDs are installed apart from the chart, so a chart upgrade never changes them on its own.
+# This also leaves out Gateway API's safe-upgrades admission policy: v1.9.4 renders it only from this
+# chart's CRD dependency, which this turns off, and the CRD chart above doesn't carry it. The sample
+# doesn't install it; provision-ingress.ps1 checks the Gateway API CRDs' release and channel itself.
+crds:
+  enabled: false
+
+global:
+  # Pulls the images from the in-cluster connected registry, so the ingress keeps running when the
+  # link to Azure is down. The repositories are envoyproxy/gateway and envoyproxy/envoy.
+  # provision-ingress.ps1 also names the Envoy proxies' image and pull secret in the EnvoyProxy
+  # resource it creates, so the proxies run the tag infra/azurelocal/images.txt imports.
+  imageRegistry: <connected-registry-address>  # the connected registry's ClusterIP
+  imagePullSecrets:
+    - name: azurelocal-registry

@@ -191,17 +191,28 @@ grafana:
       cpu: 500m
       memory: 512Mi
 
-  # Served at https://<ingress address>/grafana on the app's ingress, with the ingress's default
-  # certificate (from the site-ca ClusterIssuer). A path, not a host name, works on an address-only
-  # site and keeps the app's own host-less rule intact.
+  # Served at https://<ingress address>/grafana on the app's Gateway, with the Gateway's certificate
+  # (from the site-ca ClusterIssuer). A path, not a host name, works on an address-only site and keeps
+  # the app's own host-less route intact. Plain HTTP is redirected to HTTPS by the Gateway, and HTTPS
+  # responses carry Strict-Transport-Security, like the app's.
+  # provision-observability.ps1 sets the route's parent Gateway and path.
   ingress:
-    enabled: true
-    ingressClassName: nginx
-    path: /grafana
-    pathType: Prefix
-    hosts: []
-    annotations:
-      nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    enabled: false
+  route:
+    main:
+      enabled: true
+      hostnames: []
+      # Envoy answers 504 after 15 seconds by default
+      # (https://gateway.envoyproxy.io/v1.9/tasks/traffic/http-timeouts/); long Loki and Tempo
+      # queries take longer.
+      timeouts:
+        request: 60s
+      filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Strict-Transport-Security
+                value: max-age=31536000; includeSubDomains
 
   # Keycloak's client secret, from the Secret provision-observability.ps1 copies from the identity
   # namespace. An environment variable, so it never appears in grafana.ini or the chart values.

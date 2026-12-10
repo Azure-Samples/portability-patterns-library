@@ -110,10 +110,18 @@ param(
     [string]$InventoryAppName = 'oms-inventory',
     [int]$UiLocalPort = 5090,
 
-    # Managed ingress from scripts/infra/azure/provision-ingress.ps1.
-    [string]$IngressClassName = 'webapprouting.kubernetes.azure.com',
+    # Gateway from scripts/infra/azure/provision-ingress.ps1, in -IngressNamespace, where application
+    # routing runs its Istio proxies. The app is published through the Gateway over HTTPS only, at its
+    # DNS name, on its https listener, which serves the certificate in Secret -IngressTlsSecretName
+    # there (provision-ingress.ps1's -IngressTlsSecretName: set it once, in the Common settings, for
+    # both). With no Gateway the app has no route and is reached through kubectl port-forward.
+    [string]$IngressNamespace = 'oms-ingress',
+    [string]$GatewayName = 'oms-gateway',
+    [string]$IngressTlsSecretName = 'app-tls',
+
+    # Accepted but not used: the Gateway's certificate comes from the ClusterIssuer that
+    # provision-ingress.ps1 sets up (its -IssuerName, or -PrivateIssuerName with -PrivateCa).
     [string]$IngressCertIssuer = 'letsencrypt',
-    [string]$IngressNamespace = 'app-routing-system',
 
     # The CA provision-ingress.ps1 keeps in the cluster. It issues certificates to the app's services
     # that callers in the cluster reach over HTTPS; its certificate is copied into -AppNamespace as
@@ -148,6 +156,23 @@ Push-Location $repoRoot
 $temporaryFiles = @()
 
 try {
+    # Published through the Gateway scripts/infra/azure/provision-ingress.ps1 sets up, at the DNS name
+    # it gave the Gateway's public IP.
+    $gatewayPresent = (Test-OmsResource $KubeContext '' 'crd' 'gateways.gateway.networking.k8s.io') -and
+        (Test-OmsResource $KubeContext $IngressNamespace 'gateway' $GatewayName)
+    $gateway = if ($gatewayPresent) {
+        Invoke-Checked "reading Gateway '$IngressNamespace/$GatewayName'" {
+            kubectl get gateway $GatewayName --namespace $IngressNamespace --context $KubeContext --output json
+        } | Out-String | ConvertFrom-Json -AsHashtable
+    }
+    $gatewayAnnotations = if ($gateway) { $gateway.metadata.annotations ?? @{} } else { @{} }
+    # The app goes only on the https listener; the http listener is for the redirect to it. A Gateway
+    # without one is from a provision-ingress.ps1 run that stopped before HTTPS.
+    $httpsProblem = if ($gatewayPresent) { Get-OmsHttpsListenerProblem $KubeContext $IngressNamespace $GatewayName }
+    if ($httpsProblem) {
+        throw "Gateway '$IngressNamespace/$GatewayName' $httpsProblem, and the app is published only over HTTPS: re-run scripts/infra/azure/provision-ingress.ps1, then deploy again."
+    }
+
     # Check registry access before doing any expensive work. The Radius control plane pulls Recipes
     # itself and cannot use the workload identity for it (bicepSettings supports only BasicAuth
     # today), so a registry that allows neither anonymous pull nor a token rejects those pulls with
@@ -324,18 +349,25 @@ try {
     Invoke-Checked 'rad env create bootstrap' {
         rad env create bootstrap --group $RadiusGroup --workspace $WorkspaceName
     }
+    # An earlier deploy can leave a Radius.Core environment of the same name; the full ID picks this one.
+    $bootstrapEnvironment = "/planes/radius/local/resourcegroups/$RadiusGroup/providers/Applications.Core/environments/bootstrap"
 
     Write-Host "==> Deploying Recipe Pack" -ForegroundColor Cyan
     if (-not $SqlLocation) { $SqlLocation = $Location }
     if (-not $PostgresLocation) { $PostgresLocation = $Location }
 
-    # Published through the managed ingress when scripts/infra/azure/provision-ingress.ps1 has set it up.
-    $dnsLabel = Invoke-Checked 'reading the managed ingress Service' {
-        kubectl get service nginx -n app-routing-system --context $KubeContext --ignore-not-found `
-            -o 'jsonpath={.metadata.annotations.service\.beta\.kubernetes\.io/azure-dns-label-name}'
+    # The Gateway's DNS name: the one provision-ingress.ps1 recorded on it, else the one its IP has.
+    $dnsLabel = $gatewayAnnotations['oms.portability/dns-label']
+    if (-not $dnsLabel -and $gateway) {
+        $dnsLabel = (($gateway.spec.infrastructure ?? @{}).annotations ?? @{})['service.beta.kubernetes.io/azure-dns-label-name']
     }
     $ingressHost = if ($dnsLabel) { "$dnsLabel.$Location.cloudapp.azure.com" } else { '' }
-    if ($ingressHost) { Write-Host "    publishing through the managed ingress at https://$ingressHost" -ForegroundColor DarkGray }
+    if (-not $gatewayPresent) { Write-Host "    no Gateway '$IngressNamespace/$GatewayName'; the app gets no route and is reached through port-forward" -ForegroundColor Yellow }
+    else {
+        Write-Host "    waiting for Gateway '$IngressNamespace/$GatewayName' to serve its https listener" -ForegroundColor DarkGray
+        Wait-OmsGatewayListener $KubeContext $IngressNamespace $GatewayName 'https'
+        Write-Host "    publishing through Gateway '$IngressNamespace/$GatewayName' at https://$ingressHost" -ForegroundColor DarkGray
+    }
 
     # The CA is public; it lives with its key in cert-manager's namespace, which the app can't read.
     $serviceCa = Get-OmsSecretValue -KubeContext $KubeContext -Namespace 'cert-manager' -Name $ServiceCertificateIssuer -Key 'ca.crt'
@@ -363,11 +395,12 @@ try {
         location                            = $Location
         sqlLocation                         = $SqlLocation
         postgresLocation                    = $PostgresLocation
-        # The app's route is always published through the managed ingress; with no DNS label it
-        # answers on the ingress's address, without a certificate.
-        ingressClassName                    = $IngressClassName
+        # The app's route goes on the Gateway's https listener, for its DNS name, when there's a
+        # Gateway.
+        gatewayName                         = $(if ($gatewayPresent) { $GatewayName } else { '' })
+        gatewayNamespace                    = $IngressNamespace
         ingressHost                         = $ingressHost
-        ingressCertIssuer                   = $(if ($ingressHost) { $IngressCertIssuer } else { '' })
+        ingressTlsSecretName                = $IngressTlsSecretName
         serviceCertificateIssuer            = $ServiceCertificateIssuer
         serviceCaSecretName                 = $ServiceCaSecretName
     }
@@ -376,7 +409,7 @@ try {
         rad deploy (Join-Path $LibraryRecipePackRoot 'azure.bicep') `
             --workspace $WorkspaceName `
             --group $RadiusGroup `
-            --environment bootstrap `
+            --environment $bootstrapEnvironment `
             --parameters "@$recipePackParameters"
     }
 
@@ -385,7 +418,7 @@ try {
         rad deploy deploy/environments/azure.bicep `
             --workspace $WorkspaceName `
             --group $RadiusGroup `
-            --environment bootstrap `
+            --environment $bootstrapEnvironment `
             --parameters subscriptionId=$SubscriptionId `
             --parameters resourceGroupName=$AppInfraResourceGroup
     }
@@ -427,7 +460,7 @@ try {
             rad deploy deploy/environments/azure.bicep `
                 --workspace $WorkspaceName `
                 --group $RadiusGroup `
-                --environment bootstrap `
+                --environment $bootstrapEnvironment `
                 --parameters subscriptionId=$SubscriptionId `
                 --parameters resourceGroupName=$AppInfraResourceGroup `
                 --parameters bicepSettingsId=$bicepSettingsId
@@ -529,7 +562,9 @@ try {
             INVENTORY_OBJECT_ID         = $identities['inventory'].principalId
         }
 
-    Set-OmsNetworkPolicy -KubeContext $KubeContext -Namespace $AppNamespace -IngressNamespace $IngressNamespace `
+    # Users come in through the Gateway's proxies.
+    Set-OmsNetworkPolicy -KubeContext $KubeContext -Namespace $AppNamespace `
+        -IngressNamespace $IngressNamespace `
         -ManifestPath (Join-Path $repoRoot 'deploy/network-policies.yaml')
 
     # The services may have started before their database users existed; restart them so they
@@ -544,8 +579,26 @@ try {
         kubectl rollout status deployment --namespace $AppNamespace --context $KubeContext --timeout=600s | Out-Null
     }
 
+    # The route is published only once the Gateway has attached it to its https listener, and the
+    # app is reachable only once the address users get answers for it.
+    if ($gatewayPresent) {
+        Write-Host "==> Checking the app's route on Gateway '$IngressNamespace/$GatewayName' (https)" -ForegroundColor Cyan
+        Wait-OmsRoutesAccepted -KubeContext $KubeContext -Namespace $AppNamespace -GatewayNamespace $IngressNamespace `
+            -GatewayName $GatewayName -SectionName 'https' -Name 'web'
+        $gatewayAddress = Wait-OmsGatewayAddress $KubeContext $IngressNamespace $GatewayName
+        if ($ingressHost) {
+            # A certificate from the platform's private CA carries it; a public one chains to this
+            # machine's trust store.
+            $appCa = Get-OmsSecretValue -KubeContext $KubeContext -Namespace $IngressNamespace -Name $IngressTlsSecretName -Key 'ca.crt'
+            [void](Assert-OmsAppEndpoint -Address $gatewayAddress -HostName $ingressHost -CaPem $appCa)
+        }
+        else {
+            Write-Warning "Gateway '$IngressNamespace/$GatewayName' names no DNS name (annotation oms.portability/dns-label), so the app wasn't checked at its address. Re-run scripts/infra/azure/provision-ingress.ps1."
+        }
+    }
+
     Write-Host "`nDeployed to Azure." -ForegroundColor Green
-    if ($ingressHost) {
+    if ($gatewayPresent -and $ingressHost) {
         Write-Host "Open the orders app: https://$ingressHost"
     }
     else {

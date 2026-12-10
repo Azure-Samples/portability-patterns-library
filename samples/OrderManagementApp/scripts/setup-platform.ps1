@@ -11,7 +11,7 @@
 
     Azure
       Cluster   infra/azure/provision-infra.ps1              AKS, ACR, workload identity, Radius
-      Ingress   infra/azure/provision-ingress.ps1            managed NGINX, DNS name, certificate issuer
+      Ingress   infra/azure/provision-ingress.ps1            Gateway (application routing, Istio), DNS name, certificate issuer
       Identity  infra/azure/configure-app-identity.ps1       Entra app registrations and roles
 
     AzureLocal
@@ -21,7 +21,7 @@
       Images    infra/azurelocal/import-images.ps1           third-party images mirrored into the ACR
       Registry  infra/azurelocal/connected-registry.ps1      in-cluster registry that keeps serving offline
       KeyVault  infra/azurelocal/key-vault.ps1               Key Vault and its Secret Store extension, for secrets from Azure
-      Ingress   infra/azurelocal/provision-ingress.ps1       NGINX ingress, site CA, renewed certificates
+      Ingress   infra/azurelocal/provision-ingress.ps1       Envoy Gateway (Gateway API), site CA, renewed certificates
       Operators infra/azurelocal/provision-operators.ps1     CloudNativePG and RabbitMQ operators: replicas, failover, backups
                                                              (only with Availability 'high')
       ObjectStore infra/azurelocal/provision-object-store.ps1  S3 storage in the cluster for the app's objects and the database backups
@@ -29,7 +29,8 @@
       Observability infra/azurelocal/provision-observability.ps1  metrics, logs, traces, alerts and Grafana, in the cluster
     Values come from the target's section of scripts/settings.json (see settings.example.json):
     'Common' goes to every step that takes the parameter, a section named after the step to that
-    step only. The ActiveDirectory step also takes the domain controller from the Keycloak section.
+    step only. The ActiveDirectory step also takes the domain controller from the Keycloak section,
+    and the Keycloak step the host names (HostNames) from the Ingress section.
     Keep secrets out of it; the scripts read those from Kubernetes Secrets.
 
     On Azure Local, 'Common' Availability sets how the backing services run, for the platform and
@@ -97,8 +98,9 @@ else {
 }
 
 $settings = Read-OmsSettings $Target $SettingsPath
-# Sections a step reads besides its own: the domain controller is in Keycloak's settings.
-$shared = @{ ActiveDirectory = @('Keycloak') }
+# Sections a step reads besides its own: the domain controller is in Keycloak's settings, and the
+# app's host names, its sign-in origin by default, in the Ingress settings.
+$shared = @{ ActiveDirectory = @('Keycloak'); Keycloak = @('Ingress') }
 # Only highly available backing services need the operators.
 $availability = if ($settings.ContainsKey('Common')) { $settings['Common']['Availability'] }
 if ($Target -eq 'AzureLocal' -and $availability -eq 'standard') {
@@ -107,6 +109,17 @@ if ($Target -eq 'AzureLocal' -and $availability -eq 'standard') {
 Push-Location (Split-Path -Parent $PSScriptRoot)
 $previousSubscription = if ($WhatIfPreference) { $null } else { Select-OmsSubscription $settings }
 try {
+    # The Cluster step checks the Kubernetes version before it changes anything. Without it, an
+    # existing cluster on a version Envoy Gateway doesn't support would stop the Ingress step only
+    # after the registry and the other steps before it had changed the site.
+    if ($Target -eq 'AzureLocal' -and 'Cluster' -in $Skip -and 'Ingress' -notin $Skip -and -not $WhatIfPreference) {
+        . "$PSScriptRoot/lib/azure.ps1"
+        $ingressScript = Join-Path $PSScriptRoot $steps['Ingress']
+        $ingressArguments = Get-OmsStepArguments $settings 'Ingress' $ingressScript
+        $ingressContext = if ($ingressArguments['KubeContext']) { $ingressArguments['KubeContext'] } else { Get-OmsParameterDefault $ingressScript 'KubeContext' }
+        $version = Assert-OmsIngressKubernetesVersion -KubeContext $ingressContext
+        Write-Host "==> [$Target] Kubernetes $version" -ForegroundColor DarkGray
+    }
     foreach ($step in $steps.Keys) {
         if ($step -in $Skip) {
             Write-Host "==> [$Target] $step skipped" -ForegroundColor DarkGray

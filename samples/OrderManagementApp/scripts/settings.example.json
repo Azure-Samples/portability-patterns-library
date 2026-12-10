@@ -6,7 +6,10 @@
       "ResourceGroup": "bcd-infra",
       "ClusterName": "bcd-aks",
       "KubeContext": "bcd-aks",
-      "WorkspaceName": "oms-azure"
+      "WorkspaceName": "oms-azure",
+      "GatewayName": "oms-gateway",
+      "IngressNamespace": "oms-ingress",
+      "IngressTlsSecretName": "app-tls"
     },
     "Cluster": {
       "RegistryName": "<globally-unique-acr-name>",
@@ -21,8 +24,7 @@
       "SpaOrigins": [ "https://<dns-label>.eastus2.cloudapp.azure.com" ]
     },
     "Deploy": {
-      "Registry": "<globally-unique-acr-name>.azurecr.io",
-      "IngressCertIssuer": "letsencrypt"
+      "Registry": "<globally-unique-acr-name>.azurecr.io"
     }
   },
   "AzureLocal": {
@@ -33,7 +35,10 @@
       "KubeContext": "bcd-aksarc",
       "RegistryName": "<acr-name>",
       "ApplicationNamespace": "oms-azurelocal",
-      "Availability": "high"
+      "Availability": "high",
+      "GatewayName": "oms-gateway",
+      "IngressNamespace": "envoy-gateway-system",
+      "RegistryExtensionName": "bcd-connected-registry"
     },
     "Cluster": {
       "Location": "<azure-local-instance-region>",
@@ -67,7 +72,8 @@
       "AdDomain": "<ad-domain>",
       "AdBindUpn": "",
       "AdCaCertificatePath": "",
-      "AllowInClusterIssuer": true
+      "AllowInClusterIssuer": true,
+      "SpaOrigin": ""
     },
     "Observability": {
       "StorageClassName": "",
