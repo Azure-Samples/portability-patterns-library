@@ -16,21 +16,21 @@
 // Local deployment. Based on Microsoft's AKS Arc Bicep templates:
 // https://github.com/Azure/aksArc/tree/main/deploymentTemplates/aksarc-bicep-azlocal/Cluster
 //
-// Deployed at subscription scope so it can create its own resource group:
-//   az deployment sub create --location <region> --template-file infra/azurelocal/platform.bicep `
+// Deployed into the resource group that holds the sample's Azure resources, which
+// provision-infra.ps1 creates first when it doesn't exist:
+//   az deployment group create --resource-group <resource group> --template-file infra/azurelocal/platform.bicep `
 //     --parameters <parameters file>
+// So an existing resource group is enough, with Contributor on it; creating one takes rights on the
+// subscription.
 //
 // scripts/infra/azurelocal/provision-infra.ps1 fills in the parameters and wraps this.
 
-targetScope = 'subscription'
+targetScope = 'resourceGroup'
 
 extension microsoftGraphV1
 
-@description('Azure region of the resource group and resources. Must be a region the Azure Local instance is registered in.')
+@description('Azure region of the resources. Must be a region the Azure Local instance is registered in.')
 param location string
-
-@description('Resource group for the resources this template creates. The Azure Local instance lives elsewhere.')
-param resourceGroupName string = 'bcd-azurelocal'
 
 @description('Globally unique Azure Container Registry name. Lowercase alphanumeric, 5-50 characters.')
 @minLength(5)
@@ -115,6 +115,13 @@ param adminGroupName string = 'azurelocal-aks-admins'
 @description('Object IDs added to the admin group, typically the person deploying. Existing members are kept.')
 param adminGroupMemberIds array = []
 
+@description('''
+Object ID of an existing Entra security group to make the cluster's admin group instead, for a tenant
+where you can't create or change groups. The template then leaves Entra alone, and adminGroupName and
+adminGroupMemberIds are ignored.
+''')
+param adminGroupObjectId string = ''
+
 @description('Name of the Arc load balancer.')
 param loadBalancerName string = 'bcd-lb'
 
@@ -152,7 +159,7 @@ var effectiveVmSwitchName = empty(vmSwitchName) ? switchSourceLogicalNetwork.pro
 
 // Entra objects. A group created outside Bicep is adopted by setting its uniqueName once; see
 // https://learn.microsoft.com/graph/templates/bicep/how-to-reference-existing-resources
-resource adminGroup 'Microsoft.Graph/groups@v1.0' = {
+resource adminGroup 'Microsoft.Graph/groups@v1.0' = if (empty(adminGroupObjectId)) {
   uniqueName: adminGroupName
   displayName: adminGroupName
   description: 'Cluster administrators of the AKS Arc cluster ${clusterName} while the site is connected.'
@@ -165,21 +172,17 @@ resource adminGroup 'Microsoft.Graph/groups@v1.0' = {
   }
 }
 
+#disable-next-line BCP318
+var effectiveAdminGroupId = empty(adminGroupObjectId) ? adminGroup.id : adminGroupObjectId
+
 // Microsoft's "Kubernetes Runtime RP" app. The Arc load balancer extension needs its object ID in
 // this tenant to grant it access.
 resource kubernetesRuntimeRp 'Microsoft.Graph/servicePrincipals@v1.0' existing = {
   appId: '087fca6e-4606-4d41-b3f6-5ebdf75b8b4c'
 }
 
-resource platformResourceGroup 'Microsoft.Resources/resourceGroups@2022-09-01' = {
-  name: resourceGroupName
-  location: location
-  tags: tags
-}
-
 module platform 'platform-resources.bicep' = {
-  scope: platformResourceGroup
-  name: 'oms-azurelocal-platform'
+  name: 'oms-azurelocal-platform-resources'
   params: {
     location: location
     registryName: registryName
@@ -202,7 +205,7 @@ module platform 'platform-resources.bicep' = {
     kubernetesVersion: kubernetesVersion
     sshPublicKey: sshPublicKey
     adminGroupObjectIds: [
-      adminGroup.id
+      effectiveAdminGroupId
     ]
     loadBalancerName: loadBalancerName
     loadBalancerAddresses: loadBalancerAddresses
@@ -213,7 +216,7 @@ module platform 'platform-resources.bicep' = {
 }
 
 @description('Resource group holding the resources.')
-output resourceGroupName string = platformResourceGroup.name
+output resourceGroupName string = resourceGroup().name
 
 @description('Login server of the cloud registry the connected registry syncs from.')
 output registryLoginServer string = platform.outputs.registryLoginServer
@@ -221,4 +224,4 @@ output registryLoginServer string = platform.outputs.registryLoginServer
 output registryName string = platform.outputs.registryName
 output clusterName string = platform.outputs.clusterName
 output logicalNetworkId string = platform.outputs.logicalNetworkId
-output adminGroupId string = adminGroup.id
+output adminGroupId string = effectiveAdminGroupId

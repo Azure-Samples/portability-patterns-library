@@ -9,7 +9,7 @@ every `<...>` placeholder. Leave the other values as they are. Git ignores `sett
 | Setting | What to put |
 |---|---|
 | `Common.SubscriptionId` | The subscription your Azure Local instance is registered in: `az account show --query id -o tsv` |
-| `Common.ResourceGroup` | A new resource group for the cluster, its registry and the Key Vault (for secrets that already live in Azure), for example `bcd-azurelocal` |
+| `Common.ResourceGroup` | The resource group for the cluster, its registry and the Key Vault (for secrets that already live in Azure), for example `bcd-azurelocal`. The scripts create it when it doesn't exist, which takes rights on the subscription. An existing one works with Contributor on it. |
 | `Common.ClusterName` | A name for the AKS cluster, for example `bcd-aksarc` |
 | `Common.KubeContext` | The kubectl context the scripts create for it; usually the cluster's name |
 | `Common.RegistryName` | A new, globally unique name for the container registry the scripts create: 5–50 lowercase letters and digits |
@@ -43,7 +43,7 @@ free, and the three ranges must not overlap.
 |---|---|
 | `Cluster.AddressPrefix` | The subnet, for example `10.0.1.0/24` |
 | `Cluster.Gateway` | The subnet's default gateway |
-| `Cluster.DnsServers` | Your Active Directory DNS servers, so the cluster can find the domain controller |
+| `Cluster.DnsServers` | Your Active Directory DNS servers, so the cluster can find the domain controller. They must also resolve your Azure Local instance's own name, which AKS reaches on port 55000 while it creates the nodes (for example `mycluster.contoso.local`). With Active Directory based Azure Local, the same DNS holds it. An instance deployed with local identity keeps it in its own DNS zone: add that name to your DNS, or forward its zone there. |
 | `Cluster.IpPoolStart`, `Cluster.IpPoolEnd` | A range for the cluster's VMs: at least one address per node, plus one spare for upgrades |
 | `Cluster.ControlPlaneIp` | One address outside that range, for the cluster's API |
 | `Cluster.LoadBalancerAddresses` | A small range, for example five addresses, as `<first>-<last>`. The app gets the first one, Keycloak the next. To choose them, set `Ingress.IngressIp` and `Keycloak.KeycloakIp`. |
@@ -62,6 +62,19 @@ free, and the three ranges must not overlap.
 
 Otherwise leave the last two empty: the ActiveDirectory step creates the account and hands the CA to
 the cluster.
+
+## How the scripts reach the site
+
+The setup runs while the site is connected to Azure. Once it's done, the app keeps running without
+Azure.
+
+| Setting | What to put |
+|---|---|
+| `Common.ClusterAccess` | `ClusterConnect`, as in the example: for each run, kubectl, helm and rad reach the cluster's API server through a tunnel over Azure Arc cluster connect, signed in with the cluster's admin credentials, which the run fetches from Azure (`listAdminKubeconfig`, part of Contributor). The management machine needs no path to the site network. A run adds the cluster's context to `~/.kube/config` and puts the file back afterwards. `Direct`: they reach the cluster's API server on the site network with its admin credentials, which `provision-infra.ps1` writes to `~/.kube/config`; use it on a machine on the site network. A settings file without it uses `Direct`. |
+| `Cluster.AdminGroupObjectId` | Opening the tunnel signs you in with Entra ID, so you must be in the cluster's admin group. Leave it empty and the scripts create the group `azurelocal-aks-admins` and add you. If you can't create groups in the tenant, for example as a guest, ask its administrator for a security group with you in it, and put its object ID here. |
+| `ActiveDirectory.ArcMachineName`, `ActiveDirectory.ArcMachineResourceGroup` | If your domain controller is an Azure Arc-enabled server: its machine name and resource group. The ActiveDirectory step then runs its commands on the controller as Arc run commands, signed in as the domain administrator. Leave them empty to use PowerShell remoting, which needs a path from this machine to the controller. |
+
+The app and Keycloak are on the site network, so open them from a machine there.
 
 ## Check before you deploy
 

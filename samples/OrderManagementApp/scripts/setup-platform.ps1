@@ -43,8 +43,11 @@
     Keycloak.AdBindUpn and Keycloak.AdCaCertificatePath instead: the Keycloak step then asks for the
     account's password.
 
-    On Azure Local, run it from a management machine that can sign in to Azure and reach the site
-    network: some steps use both.
+    On Azure Local, run it from a management machine that can sign in to Azure. The steps reach the
+    cluster through Azure Arc cluster connect with 'Common' ClusterAccess 'ClusterConnect', as in
+    settings.example.json, or over the site network with 'Direct'. The ActiveDirectory step reaches
+    the domain controller through Azure Arc with ActiveDirectory.ArcMachineName, or over PowerShell
+    remoting; see docs/azure-local-settings.md.
 
 .EXAMPLE
     ./scripts/setup-platform.ps1 -Target AzureLocal
@@ -68,6 +71,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/lib/settings.ps1"
 . "$PSScriptRoot/lib/secrets.ps1"
+. "$PSScriptRoot/lib/cluster-connect.ps1"
 
 $steps = if ($Target -eq 'Azure') {
     [ordered]@{
@@ -104,6 +108,8 @@ $availability = if ($settings.ContainsKey('Common')) { $settings['Common']['Avai
 if ($Target -eq 'AzureLocal' -and $availability -eq 'standard') {
     $steps.Remove('Operators')
 }
+$clusterConnect = $Target -eq 'AzureLocal' -and (Get-OmsClusterAccess $settings) -eq 'ClusterConnect'
+$proxy = $null
 Push-Location (Split-Path -Parent $PSScriptRoot)
 $previousSubscription = if ($WhatIfPreference) { $null } else { Select-OmsSubscription $settings }
 try {
@@ -111,6 +117,11 @@ try {
         if ($step -in $Skip) {
             Write-Host "==> [$Target] $step skipped" -ForegroundColor DarkGray
             continue
+        }
+        # Every step after Cluster reads or changes the cluster, except Images, which only fills the
+        # registry in Azure. The tunnel is checked before each, as a long run can outlive it.
+        if ($clusterConnect -and -not $WhatIfPreference -and $step -notin 'Cluster', 'Images') {
+            $proxy = Confirm-OmsClusterAccess $settings $proxy
         }
         $script = Join-Path $PSScriptRoot $steps[$step]
         $arguments = Get-OmsStepArguments $settings $step $script $shared[$step]
@@ -139,6 +150,7 @@ try {
     }
 }
 finally {
+    Stop-OmsClusterConnect $proxy
     Restore-OmsSubscription $previousSubscription
     Pop-Location
 }
