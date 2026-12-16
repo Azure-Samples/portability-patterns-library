@@ -1,7 +1,7 @@
 # Build from the sample root:
 #   docker build -f docker/Dockerfile.processor -t oms-processor:local .
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.404 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405 AS build
 WORKDIR /src
 
 # NuGet.Config is optional (redirects restore where nuget.org is unreachable). Paired with a file

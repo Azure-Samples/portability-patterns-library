@@ -50,7 +50,7 @@ flowchart LR
 | How the app authenticates to services | Entra Workload ID (no secrets) | Kubernetes service account tokens exchanged with Keycloak, for the queue and the inventory service; per-service database logins and object store keys generated on site |
 | Monitoring | Application Insights | Prometheus, Grafana, Loki and Tempo in the cluster |
 | Images and Recipes | Azure Container Registry | ACR connected registry inside the cluster |
-| HTTPS address | Managed NGINX ingress (app routing add-on) on a public IP, `<label>.<region>.cloudapp.azure.com`, certificate from Let's Encrypt or a CA kept in the cluster | NGINX ingress on an address from the Arc load balancer on the site network, certificate from a site CA, renewed by cert-manager in the cluster |
+| HTTPS address | Gateway API Gateway on AKS application routing (Istio) with a public IP, `<label>.<region>.cloudapp.azure.com`, certificate from Let's Encrypt or a CA kept in the cluster | Envoy Gateway (Gateway API) on an address from the Arc load balancer on the site network, certificate from a site CA, renewed by cert-manager in the cluster |
 
 Each service runs as its own identity with least privilege, and calls between services and to the
 backing services use TLS. The Azure Local column runs nothing in Azure at runtime. That is what lets
@@ -69,6 +69,10 @@ All commands run from this folder, `samples/OrderManagementApp`.
 
 - Owner on an Azure subscription (the template assigns roles), and the right to register apps in
   Microsoft Entra ID.
+- An Entra role that may assign app roles, such as Cloud Application Administrator or Application
+  Administrator: `azd up` assigns the app's roles through Microsoft Graph with the Azure CLI's
+  sign-in, which needs that role and the delegated permissions `AppRoleAssignment.ReadWrite.All` and
+  `Application.Read.All` ([Microsoft Graph](https://learn.microsoft.com/graph/api/serviceprincipal-post-approleassignedto)).
 - [Azure Developer CLI](https://aka.ms/azd-install)
 - [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli), with `kubectl` and
   `kubelogin` (`az aks install-cli`)
@@ -141,9 +145,11 @@ azd env set SERVICE_MANAGEMENT_REFERENCE <service tree ID>
 ```
 
 `azd up` creates AKS, a container registry and managed identities, installs Radius and
-an HTTPS ingress, registers the app in Entra ID, then builds and deploys the app; the Recipes create Service
+a Gateway with an HTTPS address, registers the app in Entra ID, then builds and deploys the app; the Recipes create Service
 Bus, Blob Storage, Azure SQL and PostgreSQL. It prints the app's address. Your account gets the app
-roles to place orders and restock, so you can sign in straight away.
+roles to place orders and restock, so you can sign in straight away. The roles are assigned through
+Microsoft Graph's REST API, not Bicep; [troubleshooting](./docs/troubleshooting.md#find-the-underlying-error)
+says why.
 
 Settings for your subscription, if you need them, are listed at the top of
 [azure.yaml](./azure.yaml) (`azd env set ...`): the alert email, the DNS label, a CA kept in the
@@ -163,6 +169,29 @@ azd env set POSTGRES_LOCATION <region> # PostgreSQL only
 To move everything to another region, start a new environment there: `azd env new <name> --location <region>`.
 List the VM sizes a region offers with `az vm list-skus --location <region> --resource-type virtualMachines -o table`.
 
+### The app's address
+
+The app is published through the application routing add-on's
+[Gateway API implementation](https://learn.microsoft.com/azure/aks/app-routing-gateway-api), on
+AKS's [managed Gateway API](https://learn.microsoft.com/azure/aks/managed-gateway-api), at its
+Azure-assigned name, `<DnsLabel>.<region>.cloudapp.azure.com`, with a certificate from Let's Encrypt
+(with `PRIVATE_CA`, from the CA kept in the cluster). The sample sets up that name only, not a name
+of your own (a CNAME to the Azure name, say): that would need a certificate of its own on the
+Gateway, the Gateway's listeners and the app's route for that host, and its origin among the Entra
+app's redirect URIs.
+
+Plain HTTP redirects to HTTPS with 308, or else 307, where the cluster allows it, so a POST sent to
+`http://` keeps its method and body: Gateway API makes both codes
+[extended features](https://github.com/kubernetes-sigs/gateway-api/blob/v1.5.0/pkg/features/httproute.go)
+from v1.5. A Gateway API version that admits a code doesn't mean the controller serves it, so the
+Ingress step uses a code when the Gateway answers a POST with it, or, where the step can't reach the
+Gateway to see, when the GatewayClass lists it among its supported features
+(`HTTPRoute308RedirectStatusCode`, `HTTPRoute307RedirectStatusCode`), and then warns that it's
+unchecked. Otherwise GET and HEAD redirect with 301, and other methods go to a small responder in
+the Ingress namespace that answers 403 `HTTPS required`, so a write sent to `http://` is refused
+rather than repeated as a GET without its body; the Ingress step checks all three and says so. The
+app is published only on HTTPS, and its pages and their API calls use `https://`.
+
 ## Deploy to Azure Local
 
 > **Scope.** This sample deploys the same app to Azure and to Azure Local; each deployment starts
@@ -180,8 +209,11 @@ says where to find each value. Then run:
 
 It checks the site, creates the AKS cluster and everything the app needs on it, and deploys the app.
 Open the address it prints and sign in with the account name, not `name@domain`, of an AD user in
-one of the app's groups, such as the sample user `oms-demo`. The first time, on a machine outside
-the domain, trust the site CA with the command it printed.
+one of the app's groups, such as the sample user `oms-demo`. That's the origin Keycloak accepts
+sign-in from: the Gateway's address, or, when you set `Ingress.HostNames`, `https://<the first host
+name>` ([settings](./docs/azure-local-settings.md)). For a name, add a DNS A record in the site's
+DNS that points to the Gateway's address, which it also prints. The first time, on a machine
+outside the domain, trust the site CA with the command it printed.
 
 To deploy a new version later, run `./scripts/deploy.ps1 -Target AzureLocal`.
 
@@ -243,7 +275,7 @@ for that run, so Keycloak's bind account gets a password the new cluster has.
 |---|---|
 | [Move your app in five steps](./docs/move-your-app.md) | resource types, connections, Recipes, Recipe Packs, environments |
 | [How authentication works](./docs/authentication.md) | user sign-in, the app's access to its services, connecting Active Directory |
-| [Azure deployment troubleshooting](./docs/troubleshooting.md) | deployment phases, region and size restrictions, certificates, optional diagnostics and recovery |
-| [Running on Azure Local](./docs/run-on-azure-local.md) | running without the link to Azure, availability, rotating credentials |
+| [Azure deployment troubleshooting](./docs/troubleshooting.md) | deployment phases, region and size restrictions, certificates, optional diagnostics and recovery, Azure Local steps that stop |
+| [Running on Azure Local](./docs/run-on-azure-local.md) | running without the link to Azure, availability, rotating credentials, Gateway API CRDs |
 | [Operators on Azure Local](./infra/azurelocal/operators/README.md) | replication, failover and backups |
 | [Monitoring on Azure Local](./infra/azurelocal/observability/README.md) | metrics, logs, traces and alerts |

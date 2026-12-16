@@ -165,6 +165,12 @@ try {
     }
     $KubernetesVersion = $kubernetes.Version
     Write-Host "==> Kubernetes $KubernetesVersion ($($kubernetes.Reason))" -ForegroundColor Cyan
+    if (-not $kubernetes.Supported) {
+        $supported = Get-OmsIngressKubernetesVersions
+        $how = if ($kubernetes.Current) { "Cluster '$ClusterName' already runs Kubernetes $($kubernetes.Current) and isn't changed: set the site up on a new cluster (another Common.ClusterName), with KubernetesVersion in the Cluster settings empty or one of those that the instance offers ($($kubernetes.Ready -join ', '))." }
+        else { "Set KubernetesVersion in the Cluster settings to one of those that the instance offers ($($kubernetes.Ready -join ', '))." }
+        throw "Kubernetes $KubernetesVersion isn't one that Envoy Gateway, which the Ingress step installs, supports ($($supported -join ', ')). $how See docs/azure-local-settings.md."
+    }
     if (-not $kubernetes.Tested) { Write-Warning "This sample wasn't tested on Kubernetes $KubernetesVersion." }
 
     # The template finds the admin group by its uniqueName. A group created outside Bicep has none,

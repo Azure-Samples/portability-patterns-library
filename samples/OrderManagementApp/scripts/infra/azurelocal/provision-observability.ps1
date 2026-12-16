@@ -13,7 +13,7 @@
     Installs into namespace 'observability', each from its own Helm chart with the values in
     infra/azurelocal/observability/<chart>/values.yaml; this script sets only the site values:
       1. kube-prometheus-stack: Prometheus, Alertmanager, Grafana, kube-state-metrics,
-         node-exporter and the operator. Grafana is at -GrafanaUrl on the app's ingress, signs
+         node-exporter and the operator. Grafana is at -GrafanaUrl on the app's Gateway, signs
          people in through Keycloak's 'grafana' client only, and trusts the site CA to reach it.
       2. Loki and Tempo, one process each, storing on their own volume.
       3. The OpenTelemetry Collector, as Service otel-collector: OTLP in on 4317 (gRPC) and 4318
@@ -28,12 +28,12 @@
     nobody signs in with it, since the login form and basic auth are off. Idempotent.
 
     Prerequisites: scripts/infra/azurelocal/connected-registry.ps1 (the images, and the pull secret
-    in 'observability'), provision-ingress.ps1 (ingress and site CA) and keycloak.ps1 (the 'grafana'
-    client and its secret).
+    in 'observability'), provision-ingress.ps1 (the Gateway and site CA) and keycloak.ps1 (the
+    'grafana' client and its secret).
 
 .PARAMETER GrafanaUrl
     Where people open Grafana, with its path and no trailing slash, such as
-    https://10.0.0.50/grafana. Grafana is served under that path on the app's ingress address, so it
+    https://10.0.0.50/grafana. Grafana is served under that path on the app's Gateway address, so it
     must not be the root. Omit to use GRAFANA_ORIGIN from the keycloak-realm-settings ConfigMap,
     which keycloak.ps1 wrote for the realm's redirect address.
 
@@ -63,7 +63,10 @@ param(
     [string]$SiteCaSecretName = 'oms-site-ca',
     # The site CA's ClusterIssuer, from provision-ingress.ps1. Issues the collector's certificate.
     [string]$CertificateIssuer = 'site-ca',
-    [string]$IngressClassName = 'nginx',
+    # The Gateway from provision-ingress.ps1, in the application namespace, that serves Grafana, and
+    # the namespace its Envoy proxies run in, which may reach Grafana.
+    [string]$GatewayName = 'oms-gateway',
+    [string]$IngressNamespace = 'envoy-gateway-system',
 
     [string]$CollectorChartVersion = '0.178.0',
     [string]$PrometheusStackChartVersion = '92.14.1',
@@ -155,7 +158,7 @@ try {
     }
     $GrafanaUrl = $GrafanaUrl.TrimEnd('/')
     $grafanaPath = ([uri]$GrafanaUrl).AbsolutePath.TrimEnd('/')
-    # The app's Ingress answers on '/' for any host, so Grafana needs a path of its own.
+    # The app's route answers on '/' for any host, so Grafana needs a path of its own.
     if (-not $grafanaPath) { throw "-GrafanaUrl '$GrafanaUrl' has no path. Grafana shares the app's address, so give it one, such as $GrafanaUrl/grafana." }
 
     if (-not $KeycloakRealmUrl) {
@@ -246,7 +249,12 @@ try {
         alertmanager = @{ alertmanagerSpec = $alertmanagerSpec }
         grafana      = @{
             persistence   = Add-StorageClass @{ size = $GrafanaStorage }
-            ingress       = @{ ingressClassName = $IngressClassName; path = $grafanaPath }
+            route         = @{
+                main = @{
+                    parentRefs = @(@{ name = $GatewayName; namespace = $ApplicationNamespace; sectionName = 'https' })
+                    matches    = @(@{ path = @{ type = 'PathPrefix'; value = $grafanaPath } })
+                }
+            }
             'grafana.ini' = @{
                 server              = @{ root_url = "$GrafanaUrl/" }
                 auth                = @{ signout_redirect_url = $logoutUrl }
@@ -373,13 +381,39 @@ try {
 
     $rendered = kubectl kustomize (Join-Path $valuesDir 'monitoring')
     if ($LASTEXITCODE -ne 0) { throw 'Could not render infra/azurelocal/observability/monitoring.' }
+    # The Envoy proxies' namespace, in the selectors of the three policies that admit them (Prometheus,
+    # Alertmanager, Grafana). Should any not be found, a custom -IngressNamespace's proxies would be
+    # shut out of Grafana while its route is still accepted.
+    $proxySelector = '^(\s+kubernetes\.io/metadata\.name: )envoy-gateway-system$'
+    $proxySelectors = @($rendered | Where-Object { $_ -match $proxySelector }).Count
+    if ($proxySelectors -ne 3) {
+        throw "infra/azurelocal/observability/monitoring renders $proxySelectors namespace selectors for the Envoy proxies, not 3. Keep the three in network-policies.yaml in block style (kubernetes.io/metadata.name: envoy-gateway-system on a line of its own)."
+    }
     # The files name the default namespaces; a site that uses others gets its own.
     $rendered = $rendered -replace '^(\s+- )oms-azurelocal$', "`${1}$ApplicationNamespace" `
         -replace '^(\s+serverName: metrics\.rabbitmq\.)oms-azurelocal$', "`${1}$ApplicationNamespace" `
         -replace '^(\s+- )cert-manager$', "`${1}$CertManagerNamespace" `
-        -replace '^(\s+serverName: cert-manager\.)cert-manager(\.svc)$', "`${1}$CertManagerNamespace`${2}"
+        -replace '^(\s+serverName: cert-manager\.)cert-manager(\.svc)$', "`${1}$CertManagerNamespace`${2}" `
+        -replace $proxySelector, "`${1}$IngressNamespace"
     $rendered | kubectl apply --context $KubeContext -f - | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not apply infra/azurelocal/observability/monitoring.' }
+
+    # Grafana is published once the Gateway has attached its route to the https listener, and
+    # reachable once its address answers there with the site CA's certificate.
+    Write-Host "==> Checking Grafana's route on Gateway '$ApplicationNamespace/$GatewayName' (https)" -ForegroundColor Cyan
+    Wait-OmsRoutesAccepted -KubeContext $KubeContext -Namespace $Namespace -GatewayNamespace $ApplicationNamespace `
+        -GatewayName $GatewayName -SectionName 'https' -Selector 'app.kubernetes.io/name=grafana'
+    $gatewayAddress = Wait-OmsGatewayAddress $KubeContext $ApplicationNamespace $GatewayName
+    $siteCa = Get-SecretData $Namespace $SiteCaSecretName 'ca.crt'
+    $grafanaHost = ([uri]$GrafanaUrl).Host
+    if (Assert-OmsEndpoint -Address $gatewayAddress -HostName $grafanaHost -Path "$grafanaPath/api/health" `
+            -CaPem $siteCa -Expect { param($r) $r.Status -eq 200 } -Expected 'Grafana (200)') {
+        # Sign-in starts at Keycloak and returns to Grafana's address there.
+        $callback = [uri]::EscapeDataString("$GrafanaUrl/login/generic_oauth")
+        [void](Assert-OmsEndpoint -Address $gatewayAddress -HostName $grafanaHost -Path "$grafanaPath/login/generic_oauth" -CaPem $siteCa `
+                -Expect { param($r) $r.Status -eq 302 -and "$($r.Location)".StartsWith("$KeycloakRealmUrl/protocol/openid-connect/auth?") -and "$($r.Location)" -match "[?&]redirect_uri=$([regex]::Escape($callback))(&|$)" }.GetNewClosure() `
+                -Expected "a redirect to $KeycloakRealmUrl that returns to $GrafanaUrl/login/generic_oauth (302)")
+    }
 
     $alertsTo = if ($SmtpHost) { "email to $AlertEmailTo through $SmtpHost" } else { 'Grafana and Alertmanager only (no SMTP server set)' }
     Write-Host "`nObservability ready in namespace '$Namespace'" -ForegroundColor Green

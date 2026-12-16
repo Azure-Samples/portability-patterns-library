@@ -53,6 +53,10 @@ param(
 
     [ValidatePattern('^[a-zA-Z][a-zA-Z0-9]{4,39}$')]
     [string]$ConnectedRegistryName = 'bcdazlocalcr',
+    # The Arc extension, whose Deployment has its name. provision-ingress.ps1 and
+    # deploy/azurelocal.ps1 restart that Deployment by this name: with up.ps1, set it once, as
+    # Common.RegistryExtensionName.
+    [Alias('RegistryExtensionName')]
     [string]$ExtensionName = 'bcd-connected-registry',
 
     # The registry's address inside the cluster: an unused address in the cluster's service range
@@ -71,14 +75,16 @@ param(
     [string]$PullSecretName = 'azurelocal-registry',
     [string]$CaConfigMapName = 'azurelocal-registry-ca',
     [string]$ApplicationNamespace = 'oms-azurelocal',
-    # Namespaces that pull from the connected registry, besides the application's: the platform's.
-    # With -Availability high, the operators' namespaces too.
-    [string[]]$PullSecretNamespaces = @('identity', 'radius-system', 'ingress-nginx', 'observability', 'object-store'),
+    # Namespaces that pull from the connected registry, besides the application's and the ingress
+    # controller's: the platform's. With -Availability high, the operators' namespaces too.
+    [string[]]$PullSecretNamespaces = @('identity', 'radius-system', 'observability', 'object-store'),
+    # Where provision-ingress.ps1 runs Envoy Gateway and its proxies.
+    [string]$IngressNamespace = 'envoy-gateway-system',
     [ValidateSet('high', 'standard')]
     [string]$Availability = 'high',
 
     # Repositories synced into the cluster, besides the Recipes: only what runs on site. oras is what
-    # deploy/azurelocal.ps1 checks the sync with.
+    # deploy/azurelocal.ps1 and provision-ingress.ps1 check the sync with.
     [string[]]$Repositories = @(
         'ucpd', 'controller', 'applications-rp', 'dynamic-rp', 'deployment-engine', 'bicep', 'pre-upgrade',
         'rabbitmq', 'mssql/server', 'postgres',
@@ -87,7 +93,7 @@ param(
         'cloudnative-pg/plugin-barman-cloud', 'cloudnative-pg/plugin-barman-cloud-sidecar',
         'rabbitmq/cluster-operator', 'rabbitmq/messaging-topology-operator', 'chrislusf/seaweedfs',
         'jetstack/cert-manager-csi-driver', 'jetstack/csi-node-driver-registrar', 'jetstack/livenessprobe',
-        'ingress-nginx/controller', 'ingress-nginx/kube-webhook-certgen',
+        'envoyproxy/gateway', 'envoyproxy/envoy',
         'otel/opentelemetry-collector-contrib', 'grafana/loki', 'grafana/tempo', 'grafana/grafana', 'kiwigrid/k8s-sidecar',
         'prometheus/prometheus', 'prometheus/alertmanager', 'prometheus/node-exporter',
         'prometheus-operator/prometheus-operator', 'prometheus-operator/prometheus-config-reloader',
@@ -105,6 +111,7 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
 . (Join-Path $repoRoot 'scripts/lib/recipes.ps1')
 . (Join-Path $repoRoot 'scripts/lib/azure.ps1')
 if ($Availability -eq 'high') { $PullSecretNamespaces += @('cnpg-system', 'rabbitmq-system', 'cert-manager-csi-driver') }
+$PullSecretNamespaces += @($IngressNamespace)
 $PullSecretNamespaces = @($ApplicationNamespace) + @($PullSecretNamespaces | Where-Object { $_ -ne $ApplicationNamespace } | Select-Object -Unique)
 $Repositories = @(@($Repositories) + @(Get-LibraryRecipe -Platform azure-local | ForEach-Object { Get-LibraryRecipeRepository $_ }) | Select-Object -Unique)
 
