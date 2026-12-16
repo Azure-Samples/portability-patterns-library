@@ -11,6 +11,7 @@
     "clusterAdminObjectIds": { "value": [ "${AZURE_PRINCIPAL_ID}" ] },
     "alertEmail": { "value": "${ALERT_EMAIL=}" },
     "usePrivateEndpoints": { "value": "${USE_PRIVATE_ENDPOINTS=false}" },
+    "sharedWorkloadIdentity": { "value": "${SHARED_WORKLOAD_IDENTITY=false}" },
     "hubVirtualNetworkId": { "value": "${HUB_VIRTUAL_NETWORK_ID=}" },
     "virtualNetworkAddressPrefix": { "value": "${AKS_VNET_ADDRESS_PREFIX=10.224.0.0/16}" },
     "podCidr": { "value": "${AKS_POD_CIDR=10.244.0.0/16}" },

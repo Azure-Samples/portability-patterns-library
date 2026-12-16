@@ -30,7 +30,8 @@ Only settings differ: the `apiAuthentication` and `spaSettings` parameters of
 
 Each service (`api`, `processor`, `inventory`) runs as its own identity: its own Kubernetes service
 account, named after it, and behind it its own managed identity on Azure or its own Keycloak client
-on Azure Local. Each identity gets only what that service needs:
+on Azure Local. Each identity gets only what that service needs (to share one identity between the
+API and the processor instead, see [below](#one-identity-for-the-api-and-the-processor-optional)):
 
 | | api | processor | inventory |
 |---|---|---|---|
@@ -59,6 +60,36 @@ with keys from the cluster's API server, so the exchange needs nothing in Azure.
 | Puts the token in the pod | Workload ID webhook | the Recipe Pack, through the container Recipe |
 | Tells the app where to use it | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_FEDERATED_TOKEN_FILE` | `IDENTITY_CLIENT_ID`, `IDENTITY_TOKEN_ENDPOINT`, `IDENTITY_TOKEN_FILE`, set by the Recipe Pack |
 | Checks permissions | Azure RBAC, scoped to the queue and the container | the `rabbitmq_scopes` claim in the token |
+
+### One identity for the API and the processor (optional)
+
+A setting, `SharedWorkloadIdentity`, off by default, shows one identity shared by several workloads.
+Turned on, the API and the processor run as one Kubernetes service account, `shared`, and sign in as
+one identity; the inventory service, the database setup job and the platform's own identities don't
+change.
+
+- **Azure:** one user-assigned managed identity, `id-oms-shared`, with one federated credential for
+  that service account, instead of `id-oms-api` and `id-oms-processor`. It gets both services'
+  rights: send and receive on the queue, write to object storage, one SQL user (`api-processor`) with
+  both services' rights, and the `Inventory.Read`, `Inventory.Restock` and `Inventory.Reserve` roles.
+- **Azure Local:** one Keycloak client, `workload-shared`, whose federated subject is that service
+  account, instead of `workload-api` and `workload-processor`
+  ([realm-shared-workload.json](../infra/azurelocal/keycloak/realm-shared-workload.json)). Its tokens
+  carry both clients' audiences, RabbitMQ scopes and inventory roles. Each service keeps its own
+  database login.
+
+The trade-off: fewer identities to manage, but each of the two services holds the other's
+permissions too, so a flaw in one reaches what only the other needed. Per-service identities, the
+default, keep least privilege.
+
+To turn it on, set `"SharedWorkloadIdentity": true` in the target's `Common` section of
+`scripts/settings.json` and run `setup-platform.ps1` and `deploy.ps1` again (`up.ps1` runs both). It
+goes to every script that takes it: on Azure `provision-infra.ps1`, `configure-app-identity.ps1`
+and `deploy/azure.ps1`; on Azure Local `keycloak.ps1` and `deploy/azurelocal.ps1`. With `azd`, run
+`azd env set SHARED_WORKLOAD_IDENTITY true` before `azd up`. Setting it back to `false` and running
+the same steps returns to per-service identities. On Azure, deployments only add: the identities and
+role assignments of the other setting stay until you delete them, with nothing running as them. On
+Azure Local, the Keycloak step removes the clients no longer used.
 
 ### Databases
 

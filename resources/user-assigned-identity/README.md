@@ -19,7 +19,7 @@ How Microsoft Entra ID trusts a pod's Kubernetes-issued token through federated 
 
 On Azure the sample keeps its user-assigned identities. On Azure Local it uses Keycloak for the services that sign in to it.
 
-- **One identity per service:** the API and the processor each have their own identity on both targets, a user-assigned identity on Azure and a Keycloak client on Azure Local.
+- **One identity per service:** the API and the processor each have their own identity on both targets, a user-assigned identity on Azure and a Keycloak client on Azure Local. An optional setting, off by default, makes them share one instead, as [Keycloak as an alternative](./alternatives/keycloak.md#how-the-order-management-sample-does-it) describes.
 - **No stored secret for those identities:** neither the user-assigned identity nor the Keycloak client has a secret that the service stores.
 - **Permissions in place before the services are deployed:** on Azure the platform setup gives each service's identity its roles, such as Monitoring Metrics Publisher and the inventory service's app roles. On Azure Local it creates the Keycloak clients and gives them the inventory service's roles. Both run before the app is deployed.
 - **The application's code and images:** the services are built from the same code and Dockerfiles. The inventory service checks the `roles` claim the same way on both targets.

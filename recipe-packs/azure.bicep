@@ -5,7 +5,8 @@
 // PostgreSQL. Every service runs with its own Entra Workload ID: the platform creates a
 // user-assigned managed identity per service, with a federated credential that trusts the
 // cluster's OIDC issuer for that service's service account, `{resource}` in serviceAccountName.
-// Each Recipe grants only the identities listed for it.
+// Each Recipe grants only the identities listed for it. Services named in serviceAccountNames
+// instead run as a service account the platform created, such as one they share with one identity.
 
 extension radius
 
@@ -18,7 +19,14 @@ param tag string
 @description('Service account each container runs as; {resource} is the container resource name. Must match the federated credential subjects.')
 param serviceAccountName string = '{resource}'
 
-@description('Client ID of each service\'s managed identity, by container resource name.')
+@description('''
+Service account of particular containers, by container resource name, instead of serviceAccountName:
+for example one that several services share, with one managed identity. The platform creates it,
+annotated with that identity's client ID; the Recipe doesn't. Empty: every service its own.
+''')
+param serviceAccountNames object = {}
+
+@description('Client ID of each service\'s managed identity, by container resource name, for the service accounts the Recipe creates.')
 param workloadClientIds object
 
 @description('Principal IDs of the identities allowed to send to queues.')
@@ -106,6 +114,7 @@ var useServiceCa = !empty(serviceCaSecretName)
 // webhook gives it its own AZURE_CLIENT_ID and federated token. The application declares none of this.
 var containerIdentityParameters = {
   serviceAccountName: serviceAccountName
+  serviceAccountNames: serviceAccountNames
   azureWorkloadIdentity: true
   workloadClientIds: workloadClientIds
   serviceCertificateIssuer: serviceCertificateIssuer
