@@ -10,10 +10,11 @@
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
 
-  <!-- A patched version of a transitive dependency with known vulnerabilities: Microsoft.Data.SqlClient
-       and Microsoft.Identity.Web pull an older one. Remove once they require a patched version. -->
+  <!-- Patched versions of transitive dependencies with known vulnerabilities: Microsoft.Data.SqlClient
+       and Microsoft.Identity.Web pull older ones. Remove each once they require a patched version. -->
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 
 </Project>
