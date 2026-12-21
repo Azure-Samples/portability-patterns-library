@@ -44,7 +44,7 @@ quay.io/jetstack/livenessprobe:v2.20.0                         jetstack/liveness
 # Object storage for the applications and the database backups, see infra/azurelocal/object-store.
 docker.io/chrislusf/seaweedfs:4.51                             chrislusf/seaweedfs:4.51
 
-# The registry client deploy/azurelocal.ps1 checks the connected registry's sync with.
+# The registry client deploy/azurelocal.ps1 and provision-ingress.ps1 check the connected registry's sync with.
 ghcr.io/oras-project/oras:v1.3.6                               oras-project/oras:v1.3.6
 
 # Radius's stock secrets Recipe. The tag must match radiusRecipeTag in recipe-packs/azure-local.bicep.
@@ -57,9 +57,10 @@ ghcr.io/radius-project/kube-recipes/secrets:0.61.0             radius-project/ku
 quay.io/keycloak/keycloak:26.8.1                               keycloak/keycloak:26.8.1
 docker.io/adorsys/keycloak-config-cli:6.5.1-26.5.5             adorsys/keycloak-config-cli:6.5.1-26.5.5
 
-# Ingress, see infra/azurelocal/ingress-nginx.
-registry.k8s.io/ingress-nginx/controller:v1.15.1               ingress-nginx/controller:v1.15.1
-registry.k8s.io/ingress-nginx/kube-webhook-certgen:v1.6.9      ingress-nginx/kube-webhook-certgen:v1.6.9
+# Ingress, Envoy Gateway v1.9.4, see infra/azurelocal/envoy-gateway-values.yaml. The proxy tag is
+# the one that release starts by default.
+docker.io/envoyproxy/gateway:v1.9.4                            envoyproxy/gateway:v1.9.4
+docker.io/envoyproxy/envoy:distroless-v1.39.6                  envoyproxy/envoy:distroless-v1.39.6
 
 # Observability, see infra/azurelocal/observability. The tags are the defaults of the chart versions
 # provision-observability.ps1 pins; a new chart version needs its tags here too.

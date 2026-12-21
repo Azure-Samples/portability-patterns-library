@@ -8,7 +8,8 @@
 #
 # The hooks use the Azure CLI, which keeps its own sign-in separate from azd's, so sign in to both.
 # azd provisions infra/azure/platform.bicep (AKS, container registry, managed identities). The hooks
-# then set up the cluster (Radius, ingress, Entra app registrations) and deploy the app with Radius.
+# then set up the cluster (Radius, the Gateway with its DNS name and certificate, Entra app
+# registrations) and deploy the app with Radius.
 # azd has no service of its own to deploy here; Radius deploys the app from deploy/app.bicep.
 #
 # Optional settings, before azd up:
@@ -71,7 +72,7 @@ hooks:
         -ResourceGroup $env:resourceGroupName -ClusterName $env:clusterName -KubeContext $env:clusterName `
         -RegistryName $env:registryName -WorkspaceName $env:AZURE_ENV_NAME
 
-      $ingressArgs = @{ KubeContext = $env:clusterName; DnsLabel = $label }
+      $ingressArgs = @{ KubeContext = $env:clusterName; DnsLabel = $label; SubscriptionId = $env:AZURE_SUBSCRIPTION_ID }
       if ($env:PRIVATE_CA -eq 'true') { $ingressArgs.PrivateCa = $true }
       ./scripts/infra/azure/provision-ingress.ps1 @ingressArgs
 
@@ -105,7 +106,6 @@ hooks:
       }
       if ($env:SQL_LOCATION) { $deployArgs.SqlLocation = $env:SQL_LOCATION }
       if ($env:POSTGRES_LOCATION) { $deployArgs.PostgresLocation = $env:POSTGRES_LOCATION }
-      if ($env:PRIVATE_CA -eq 'true') { $deployArgs.IngressCertIssuer = 'bcd-private-ca' }
       ./scripts/deploy/azure.ps1 @deployArgs
 
   postdown:

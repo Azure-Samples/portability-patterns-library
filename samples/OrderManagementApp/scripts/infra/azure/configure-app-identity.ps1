@@ -11,14 +11,22 @@
                      Inventory.Manage, v2 tokens
       oms-spa        SPA app registration: redirect URIs -SpaOrigins, permission to the API scope
       oms-inventory  Inventory service registration: identifier URI api://<appId>, application roles
-                     Inventory.Read, Inventory.Reserve and Inventory.Restock, granted to the
-                     managed identities of the services that call it
-      assignments    Orders.Create, Orders.Read and Inventory.Manage for the signed-in user, plus any
-                     groups in -ReaderGroupIds / -WriterGroupIds / -InventoryAdminGroupIds
+                     Inventory.Read, Inventory.Reserve and Inventory.Restock
 
     This script checks the inputs, adopts registrations created before (by setting their
     uniqueName once and keeping their scope and role IDs, which Entra won't let change), and
-    deploys the template. Idempotent.
+    deploys the template. It then assigns the app roles with Microsoft Graph's REST API, adding only
+    the assignments that aren't there yet:
+
+      oms-api        Orders.Create, Orders.Read and Inventory.Manage for the signed-in user, plus
+                     any groups in -ReaderGroupIds / -WriterGroupIds / -InventoryAdminGroupIds
+      oms-inventory  the roles in -InventoryCallerRoles for the managed identities of the services
+                     that call it
+
+    Since December 2026, Microsoft Graph's Bicep extension (microsoftgraph/v1.0:1.0.0) has failed
+    every Microsoft.Graph/appRoleAssignedTo resource of this template with "Invalid filter clause.
+    Filtering on more than one resource not supported.", new or existing, so the template doesn't
+    hold them. Idempotent.
 
 .PARAMETER ServiceManagementReference
     Some tenants require new app registrations to reference a service record. Supply it if creation
@@ -70,6 +78,83 @@ function Get-Application([string]$DisplayName) {
         --query value --output json | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw "Looking up application '$DisplayName' failed." }
     @($apps) | Select-Object -First 1
+}
+
+# One Microsoft Graph request, with az's Microsoft Graph token; a URL is sent exactly as given, as an
+# @odata.nextLink has to be (https://learn.microsoft.com/graph/paging), which az rest can't do: az.cmd
+# hands it to cmd.exe. Only what can succeed later is tried again, up to -MaxAttempts times:
+#   - 429 (throttled) and 5xx, after the Retry-After that Graph sends, else with exponential backoff
+#     (https://learn.microsoft.com/graph/throttling);
+#   - no answer at all, with the same backoff;
+#   - an object Graph doesn't find yet (404, or a 400 that says it doesn't exist or names the
+#     principalId), since Entra replicates what the deployment has just created, such as a service
+#     principal or a managed identity, over time
+#     (https://devblogs.microsoft.com/identity/designing-for-eventual-consistency-for-microsoft-entra/).
+# Anything else, such as 403, throws at once with Graph's message. Returns the answer's JSON, or
+# nothing when Graph's message matches -Accept.
+function Invoke-Graph {
+    param(
+        [Parameter(Mandatory = $true)][string]$Description,
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [ValidateSet('Get', 'Post')][string]$Method = 'Get',
+        [hashtable]$Body,
+        [string]$Accept,
+        [int]$MaxAttempts = 8
+    )
+    if (-not $script:graphToken) {
+        $script:graphToken = az account get-access-token --resource-type ms-graph --query accessToken --output tsv
+        if ($LASTEXITCODE -ne 0 -or -not $script:graphToken) { throw 'Getting a Microsoft Graph token from az failed.' }
+    }
+    $request = @{ Method = $Method; Uri = $Uri; Headers = @{ Authorization = "Bearer $script:graphToken" }; SkipHttpErrorCheck = $true }
+    if ($Body) { $request.Body = $Body | ConvertTo-Json -Compress; $request.ContentType = 'application/json' }
+    for ($attempt = 1; ; $attempt++) {
+        # 5, 10, 20, 40, then 60 seconds.
+        $wait = [int][Math]::Min(60, 5 * [Math]::Pow(2, $attempt - 1))
+        try {
+            $response = Invoke-WebRequest @request
+        }
+        catch {
+            # With -SkipHttpErrorCheck only a request that got no HTTP answer throws.
+            if ($attempt -ge $MaxAttempts) { throw "$Description failed: $($_.Exception.Message)" }
+            Write-Host "    $Description got no answer ($($_.Exception.Message)); trying again in $wait seconds" -ForegroundColor DarkGray
+            Start-Sleep -Seconds $wait
+            continue
+        }
+        $status = [int]$response.StatusCode
+        if ($status -ge 200 -and $status -lt 300) {
+            if ("$($response.Content)".Trim()) { return ($response.Content | ConvertFrom-Json) }
+            return
+        }
+        $message = "$($response.Content)"
+        try { $graphError = ($message | ConvertFrom-Json).error; if ($graphError) { $message = "$($graphError.code): $($graphError.message)" } } catch { }
+        if ($Accept -and $message -match $Accept) { return }
+        $transient = $status -eq 429 -or $status -ge 500
+        $replicating = $status -eq 404 -or ($status -eq 400 -and $message -match "Request_ResourceNotFound|does not exist|property 'principalId'")
+        if (-not ($transient -or $replicating) -or $attempt -ge $MaxAttempts) {
+            throw "$Description failed with HTTP ${status}: $message"
+        }
+        if ($transient) {
+            $values = $null
+            $retryAfter = if ($response.Headers.TryGetValue('Retry-After', [ref]$values)) { "$values".Trim() } else { '' }
+            $seconds = 0
+            $date = [DateTimeOffset]::MinValue
+            if ([int]::TryParse($retryAfter, [ref]$seconds)) { $wait = [Math]::Min([Math]::Max($seconds, 1), 300) }
+            elseif ([DateTimeOffset]::TryParse($retryAfter, [ref]$date)) { $wait = [int][Math]::Min([Math]::Max(($date - [DateTimeOffset]::UtcNow).TotalSeconds, 1), 300) }
+        }
+        Write-Host "    $Description answered $status; trying again in $wait seconds" -ForegroundColor DarkGray
+        Start-Sleep -Seconds $wait
+    }
+}
+
+# Every app role assignment a resource service principal has granted, page by page: each next page is
+# the @odata.nextLink Graph returned.
+function Get-AppRoleAssignedTo([string]$ServicePrincipalId) {
+    $url = "$graph/servicePrincipals/$ServicePrincipalId/appRoleAssignedTo"
+    while ($url) {
+        $page = Invoke-Graph "Reading the app role assignments of service principal $ServicePrincipalId" -Uri $url
+        @($page.value)
+        $url = $page.'@odata.nextLink'
+    }
 }
 
 $temporaryFiles = @()
@@ -134,9 +219,7 @@ try {
         apiScopeName               = $ApiScopeName
         spaOrigins                 = @($SpaOrigins)
         ownerObjectIds             = @($me)
-        roleAssignments            = @($assignments)
         inventoryAppName           = $InventoryAppName
-        inventoryRoleAssignments   = @($inventoryAssignments)
         serviceManagementReference = [string]$ServiceManagementReference
     }
     foreach ($key in $ids.Keys) { $parameters[$key] = $ids[$key] }
@@ -155,6 +238,31 @@ try {
         --query properties.outputs --output json
     if ($LASTEXITCODE -ne 0) { throw 'az deployment sub create failed.' }
     $outputs = $outputsJson | ConvertFrom-Json
+
+    # The app roles, which the template can't assign (see the description): for each resource service
+    # principal, only the assignments it hasn't granted yet, so a rerun changes nothing.
+    # https://learn.microsoft.com/graph/api/serviceprincipal-post-approleassignedto
+    $grants = @(
+        @{ App = $ApiAppName; ResourceId = $outputs.apiServicePrincipalId.value; RoleIds = $outputs.apiRoleIds.value; Assignments = $assignments }
+        @{ App = $InventoryAppName; ResourceId = $outputs.inventoryServicePrincipalId.value; RoleIds = $outputs.inventoryRoleIds.value; Assignments = $inventoryAssignments }
+    )
+    foreach ($grant in $grants) {
+        if (-not $grant.Assignments) { continue }
+        $resourceId = $grant.ResourceId
+        $granted = @(Get-AppRoleAssignedTo $resourceId | ForEach-Object { "$($_.principalId)/$($_.appRoleId)" })
+        foreach ($assignment in $grant.Assignments) {
+            $appRoleId = $grant.RoleIds.($assignment.role)
+            if (-not $appRoleId) { throw "'$($grant.App)' has no app role '$($assignment.role)'." }
+            if ("$($assignment.principalId)/$appRoleId" -in $granted) { continue }
+            Write-Host "==> Assigning '$($grant.App)' role $($assignment.role) to $($assignment.principalId)" -ForegroundColor Cyan
+            # 'Already exists': an earlier run's assignment that the read above didn't see yet.
+            Invoke-Graph "Assigning '$($grant.App)' role $($assignment.role) to $($assignment.principalId)" `
+                -Method Post -Uri "$graph/servicePrincipals/$resourceId/appRoleAssignedTo" `
+                -Body @{ principalId = $assignment.principalId; resourceId = $resourceId; appRoleId = $appRoleId } `
+                -Accept 'Permission being assigned already exists' | Out-Null
+            $granted += "$($assignment.principalId)/$appRoleId"
+        }
+    }
 
     Write-Host "`nAuthority     : https://login.microsoftonline.com/$($outputs.tenantId.value)" -ForegroundColor Green
     Write-Host "API appId     : $($outputs.apiAppId.value)"

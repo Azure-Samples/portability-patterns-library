@@ -15,6 +15,8 @@ every `<...>` placeholder. Leave the other values as they are. Git ignores `sett
 | `Common.RegistryName` | A new, globally unique name for the container registry the scripts create: 5–50 lowercase letters and digits |
 | `Common.ApplicationNamespace` | The Kubernetes namespace the app runs in. Every step uses this one value: leave `oms-azurelocal` or choose your own. |
 | `Common.Availability` | `high` (the default): RabbitMQ, PostgreSQL, Keycloak's database and the object store are replicated across three workers, and the databases are backed up, with operators. `standard`: one copy of each, no operators, no backups; it needs fewer resources, but a service is down while its pod restarts and a lost volume loses its data. Pick it before the first deployment: changing it later doesn't move the data. |
+| `Common.GatewayName`, `Common.IngressNamespace` | The Gateway that publishes the app, in the application namespace, and the namespace Envoy Gateway and its proxies run in. Every step that publishes through the Gateway, or lets its proxies in, uses these: leave `oms-gateway` and `envoy-gateway-system`. |
+| `Common.RegistryExtensionName` | The connected registry's Arc extension, which the Registry step installs, and its Deployment, which the Ingress step and `deploy.ps1` restart once when it still lacks what they pull. Leave `bcd-connected-registry`. |
 | `Images.Registry` | The same name followed by `.azurecr.io` |
 | `Cluster.Location` | Your Azure Local instance's region, for example `eastus`: `az resource list -g <its resource group> --resource-type Microsoft.AzureStackHCI/clusters --query [].location -o tsv` |
 
@@ -34,6 +36,18 @@ so two workers hold everything while the third is down. With `standard`, set `Cl
 `Standard_A4_v2` (8 GB). List your instance's sizes with
 `az aksarc vmsize list --custom-location <custom location ID>`.
 
+### Kubernetes version
+
+Leave `Cluster.KubernetesVersion` empty: the Cluster step creates the cluster with the newest
+version your instance offers of those this sample was tested on (1.35, 1.33), and a re-run keeps the
+version it runs. To choose one, set it to a version your instance offers
+(`az aksarc get-versions --custom-location <custom location ID>`). The cluster has to run a version
+that Envoy Gateway v1.9, which the Ingress step installs, supports: 1.33 to 1.36
+([compatibility matrix](https://gateway.envoyproxy.io/news/releases/matrix/)). `preflight.ps1`
+checks this, and the Cluster step, or `setup-platform.ps1` when you skip that step, stops before
+anything changes otherwise. A cluster that runs another version isn't changed: set the site up on a
+new cluster.
+
 ## Network
 
 Ask your network team for these, on the same subnet as the Azure Local nodes. All addresses must be
@@ -47,7 +61,7 @@ free, and the three ranges must not overlap.
 | `Cluster.IpPoolStart`, `Cluster.IpPoolEnd` | A range for the cluster's VMs: at least one address per node, plus one spare for upgrades |
 | `Cluster.ControlPlaneIp` | One address outside that range, for the cluster's API |
 | `Cluster.LoadBalancerAddresses` | A small range, for example five addresses, as `<first>-<last>`. The app gets the first one, Keycloak the next. To choose them, set `Ingress.IngressIp` and `Keycloak.KeycloakIp`. |
-| `Ingress.HostNames` | Optional: DNS names users reach the app by, such as `orders.contoso.local`. The app's certificate names the ingress address and these. |
+| `Ingress.HostNames` | Optional: DNS names users reach the app by, such as `orders.contoso.local`. The app's certificate names the Gateway's address and these, and users sign in at the first: Keycloak accepts sign-in from `https://<the first host name>` (otherwise `https://<the Gateway's address>`), unless `Keycloak.SpaOrigin` names another origin, and deploy prints that origin. Add a DNS A record in the site's DNS for each name, pointing to the Gateway's address (`Ingress.IngressIp`, else the first of `Cluster.LoadBalancerAddresses`); the Ingress step and deploy print it. |
 | `Registry.ServiceClusterIp` | An address inside the cluster for its registry, not on your network. `10.96.0.50` works unless your cluster uses a different service range. |
 
 ## Active Directory

@@ -83,8 +83,10 @@ issued for it (audience `oms-inventory`) and checks their roles
 ([InventoryAuthentication.cs](../src/OrderManagement.Inventory/InventoryAuthentication.cs)). A
 user's token never reaches it; the API checks the user's `Inventory.Manage` role before restocking.
 
-- **Azure:** `oms-inventory` is an app registration with application roles, assigned to the API's
-  and processor's managed identities ([app-identity.bicep](../infra/azure/app-identity.bicep)).
+- **Azure:** `oms-inventory` is an app registration with application roles
+  ([app-identity.bicep](../infra/azure/app-identity.bicep)), assigned to the API's and processor's
+  managed identities by
+  [configure-app-identity.ps1](../scripts/infra/azure/configure-app-identity.ps1).
 - **Azure Local:** `oms-inventory` is a Keycloak client with the same roles, assigned to the
   service accounts of `workload-api` and `workload-processor`
   ([realm.json](../infra/azurelocal/keycloak/realm.json)).

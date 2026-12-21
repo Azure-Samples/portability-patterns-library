@@ -9,7 +9,7 @@
 //   * The Arc load balancer (MetalLB, ARP mode) that gives the ingress an address on the site network.
 //
 // The ACR connected registry has its own template, connected-registry.bicep. Everything else the
-// site needs runs inside the cluster or already exists (Keycloak, the ingress controller, Radius,
+// site needs runs inside the cluster or already exists (Keycloak, the Envoy Gateway ingress, Radius,
 // Active Directory), so it is set up by scripts.
 //
 // The Azure Local instance and its custom location must already exist; they come from your Azure

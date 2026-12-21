@@ -80,16 +80,16 @@ param radiusRecipeRegistry string = 'ghcr.io/radius-project/kube-recipes'
 @description('Release of the stock Radius Recipes.')
 param radiusRecipeTag string = '0.61.0'
 
-@description('Ingress class that publishes the application\'s routes.')
-param ingressClassName string = 'webapprouting.kubernetes.azure.com'
+@description('Gateway that publishes the application\'s routes over HTTPS, from scripts/infra/azure/provision-ingress.ps1 (AKS application routing, Gateway API with Istio). Empty publishes none; the app is then reached through kubectl port-forward.')
+param gatewayName string = 'oms-gateway'
+
+@description('Namespace of that Gateway.')
+param gatewayNamespace string = 'oms-ingress'
 
 @description('Public host name the routes answer on, for example <label>.<region>.cloudapp.azure.com. Empty answers on any host.')
 param ingressHost string = ''
 
-@description('cert-manager ClusterIssuer that obtains the certificate for ingressHost.')
-param ingressCertIssuer string = ''
-
-@description('TLS Secret the ingress serves; cert-manager writes the certificate into it.')
+@description('TLS Secret the Gateway\'s https listener serves, in the Gateway\'s namespace, where cert-manager writes the certificate. Required with gatewayName: routes are published only over HTTPS.')
 param ingressTlsSecretName string = 'app-tls'
 
 @description('cert-manager ClusterIssuer, a CA kept in the cluster, that issues certificates for the app\'s services that declare an `https` port. Empty issues none.')
@@ -127,13 +127,11 @@ var containerIdentityParameters = {
   ] : [])
 }
 
-var routeIngressParameters = {
-  ingressClassName: ingressClassName
+var routeGatewayParameters = {
+  gatewayName: gatewayName
+  gatewayNamespace: gatewayNamespace
   ingressHost: ingressHost
   ingressTlsSecretName: ingressTlsSecretName
-  ingressAnnotations: empty(ingressCertIssuer) ? {} : {
-    'cert-manager.io/cluster-issuer': ingressCertIssuer
-  }
 }
 
 resource azureRecipes 'Radius.Core/recipePacks@2025-08-01-preview' = {
@@ -147,12 +145,12 @@ resource azureRecipes 'Radius.Core/recipePacks@2025-08-01-preview' = {
         source: '${registry}/recipes/kubernetes/kubernetes-containers:${tag}'
         parameters: containerIdentityParameters
       }
-      // What the application publishes is a route it declares; the managed ingress, host name and
+      // What the application publishes is a route it declares; the Gateway, host name and
       // certificate are the platform's.
       'Radius.Compute/routes': {
         kind: 'bicep'
-        source: '${registry}/recipes/kubernetes/kubernetes-routes:${tag}'
-        parameters: routeIngressParameters
+        source: '${registry}/recipes/kubernetes/kubernetes-gateway-routes:${tag}'
+        parameters: routeGatewayParameters
       }
       'Radius.Security/secrets': {
         kind: 'bicep'

@@ -157,11 +157,11 @@ param oauthClientId string
 @description('Kubernetes service account each workload runs as; the identity provider trusts it for that client. May contain {resource}.')
 param serviceAccountName string = '{resource}'
 
-@description('Ingress class that publishes the application\'s routes on the site network.')
-param ingressClassName string = 'nginx'
+@description('Gateway in the application namespace that publishes the application\'s routes over HTTPS on the site network, from scripts/infra/azurelocal/provision-ingress.ps1. Empty publishes none; the app is then reached through kubectl port-forward.')
+param gatewayName string = 'oms-gateway'
 
-@description('TLS Secret in the application namespace that the routes serve.')
-param ingressTlsSecretName string = ''
+@description('TLS Secret in the application namespace that the Gateway\'s https listener serves. Required with gatewayName: routes are published only over HTTPS.')
+param ingressTlsSecretName string = 'oms-app-tls'
 
 // Each platform scenario below is expressed as plain Kubernetes volumes, mounts and environment
 // variables for the generic container Recipe. Identity is always on; a site that doesn't use one of
@@ -344,14 +344,14 @@ resource azureLocalRecipes 'Radius.Core/recipePacks@2025-08-01-preview' = {
           imagePullSecretName: imagePullSecretName
         }, containerPlatformParameters)
       }
-      // What the application publishes is a route it declares; the site's ingress and certificate
+      // What the application publishes is a route it declares; the site's Gateway and certificate
       // are the platform's.
       'Radius.Compute/routes': {
         kind: 'bicep'
-        source: '${registry}/recipes/kubernetes/kubernetes-routes:${tag}'
+        source: '${registry}/recipes/kubernetes/kubernetes-gateway-routes:${tag}'
         plainHttp: plainHttp
         parameters: {
-          ingressClassName: ingressClassName
+          gatewayName: gatewayName
           ingressTlsSecretName: ingressTlsSecretName
         }
       }

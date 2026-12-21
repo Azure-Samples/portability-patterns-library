@@ -9,7 +9,12 @@
 //            tokens, so no user token reaches the inventory service
 //   SPA app  public client (auth code + PKCE) with the given redirect origins, permission to the scope,
 //            pre-authorized so users see no consent prompt
-//   Role assignments for the given users and groups
+//
+// The app roles aren't assigned here: since December 2026, Microsoft Graph's Bicep extension (v1.0,
+// 1.0.0) has failed every Microsoft.Graph/appRoleAssignedTo this template declared with "Invalid filter
+// clause. Filtering on more than one resource not supported." configure-app-identity.ps1 assigns them
+// after this deployment, through Microsoft Graph's REST API, with the service principal and role IDs
+// this template outputs.
 //
 // Security baseline on both: single tenant, no secrets or certificates, implicit grant and public
 // client fallback off, the deployer as owner, and the app instance property lock so no other tenant
@@ -17,7 +22,8 @@
 //
 // Apps created outside Bicep are adopted by setting their uniqueName once; see
 // https://learn.microsoft.com/graph/templates/bicep/how-to-reference-existing-resources
-// scripts/infra/azure/configure-app-identity.ps1 does that, keeps existing scope and role IDs, and deploys this.
+// scripts/infra/azure/configure-app-identity.ps1 does that, keeps existing scope and role IDs, deploys
+// this, and then assigns the app roles.
 //
 //   az deployment sub create --location <region> --template-file infra/azure/app-identity.bicep `
 //     --parameters spaOrigins='["https://<host>"]' ownerObjectIds='["<your object id>"]'
@@ -41,14 +47,8 @@ param spaOrigins array
 @description('Object IDs made owners of both registrations, typically the person deploying.')
 param ownerObjectIds array = []
 
-@description('App roles to grant: objects with principalId (a user or group object ID) and role (Orders.Read, Orders.Create or Inventory.Manage).')
-param roleAssignments array = []
-
 @description('Name of the inventory service\'s app registration. Also its uniqueName.')
 param inventoryAppName string = 'oms-inventory'
-
-@description('Services allowed to call the inventory service: objects with principalId (a managed identity\'s object ID) and role (Inventory.Read, Inventory.Reserve or Inventory.Restock).')
-param inventoryRoleAssignments array = []
 
 @description('Service record some tenants require new app registrations to reference.')
 param serviceManagementReference string = ''
@@ -237,12 +237,6 @@ module apiAppLinks 'app-registration.bicep' = {
   ]
 }
 
-resource assignments 'Microsoft.Graph/appRoleAssignedTo@v1.0' = [for assignment in roleAssignments: {
-  resourceId: apiServicePrincipal.id
-  principalId: assignment.principalId
-  appRoleId: roleIds[assignment.role]
-}]
-
 module inventoryApp 'app-registration.bicep' = {
   name: 'oms-inventory-app-${appDeploymentSuffix}'
   params: {
@@ -282,14 +276,16 @@ module inventoryAppLinks 'app-registration.bicep' = {
   ]
 }
 
-resource inventoryAssignments 'Microsoft.Graph/appRoleAssignedTo@v1.0' = [for assignment in inventoryRoleAssignments: {
-  resourceId: inventoryServicePrincipal.id
-  principalId: assignment.principalId
-  appRoleId: inventoryRoleIds[assignment.role]
-}]
 output tenantId string = tenant().tenantId
 output apiAppId string = apiApp.outputs.appId
 output spaAppId string = spaApp.outputs.appId
 output apiScope string = 'api://${apiApp.outputs.appId}/${apiScopeName}'
 output inventoryAppId string = inventoryApp.outputs.appId
 output inventoryScope string = 'api://${inventoryApp.outputs.appId}/.default'
+
+// For configure-app-identity.ps1, which assigns the app roles: each service principal's object ID and
+// its roles' IDs, by role value.
+output apiServicePrincipalId string = apiServicePrincipal.id
+output apiRoleIds object = roleIds
+output inventoryServicePrincipalId string = inventoryServicePrincipal.id
+output inventoryRoleIds object = inventoryRoleIds

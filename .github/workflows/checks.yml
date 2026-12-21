@@ -114,10 +114,10 @@ jobs:
           helm template seaweedfs seaweedfs --repo https://seaweedfs.github.io/seaweedfs/helm \
             --version 4.51.0 --values infra/azurelocal/object-store/values.yaml > /dev/null
 
-      - name: Ingress values
+      - name: Envoy Gateway values
         run: |
-          helm template ingress-nginx ingress-nginx --repo https://kubernetes.github.io/ingress-nginx \
-            --version 4.15.1 --values infra/azurelocal/ingress-nginx/values.yaml > /dev/null
+          helm template eg oci://docker.io/envoyproxy/gateway-helm \
+            --version v1.9.4 --values infra/azurelocal/envoy-gateway-values.yaml > /dev/null
 
       - name: Image list
         run: |
