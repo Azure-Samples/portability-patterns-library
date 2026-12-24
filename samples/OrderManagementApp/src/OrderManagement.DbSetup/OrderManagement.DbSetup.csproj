@@ -11,6 +11,10 @@
     <ProjectReference Include="..\OrderManagement.Shared\OrderManagement.Shared.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="OrderManagement.Tests" />
+  </ItemGroup>
+
   <!-- Applied in name order by DbUp; see Migrations.cs. -->
   <ItemGroup>
     <EmbeddedResource Include="Migrations\**\*.sql" />

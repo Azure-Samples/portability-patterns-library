@@ -12,8 +12,16 @@ param context object
 // `{resource}` in serviceAccountName, in containerEnv values and in containerEnvFromSecrets stands
 // for the container resource's name, so each service gets its own identity and credentials from
 // one setting. A service account name with the placeholder is created by this Recipe.
+// `{serviceAccount}` in containerEnv values stands for the service account the pods run as.
 @description('Kubernetes ServiceAccount the pods run as. Empty uses the namespace default. May contain {resource}.')
 param serviceAccountName string = ''
+
+@description('''
+Service account of particular resources, by resource name, instead of serviceAccountName: for
+example one that several services share, and with it one identity. The platform creates these
+service accounts; this Recipe doesn't.
+''')
+param serviceAccountNames object = {}
 
 @description('Label pods for Microsoft Entra Workload ID, so its webhook injects AZURE_CLIENT_ID and the federated token.')
 param azureWorkloadIdentity bool = false
@@ -34,7 +42,7 @@ param platformPodVolumes array = []
 @description('Volume mounts, as Kubernetes volumeMount objects, added to every container. Usually mount platformPodVolumes.')
 param containerVolumeMounts array = []
 
-@description('Environment variables, as Kubernetes EnvVar objects, added to every container. Values may contain {resource}.')
+@description('Environment variables, as Kubernetes EnvVar objects, added to every container. Values may contain {resource} and {serviceAccount}.')
 param containerEnv array = []
 
 @description('''
@@ -130,8 +138,8 @@ var platformPodLabels = union(
   platformOptions.?podLabels ?? {},
   azureWorkloadIdentity ? { 'azure.workload.identity/use': 'true' } : {}
 )
-var platformServiceAccountName = platformOptions.?serviceAccountName ?? replace(serviceAccountName, '{resource}', normalizedName)
-var createServiceAccount = !contains(platformOptions, 'serviceAccountName') && contains(serviceAccountName, '{resource}')
+var platformServiceAccountName = platformOptions.?serviceAccountName ?? serviceAccountNames[?resourceName] ?? replace(serviceAccountName, '{resource}', normalizedName)
+var createServiceAccount = !contains(platformOptions, 'serviceAccountName') && !contains(serviceAccountNames, resourceName) && contains(serviceAccountName, '{resource}')
 var platformImagePullSecrets = platformOptions.?imagePullSecrets ?? (empty(imagePullSecretName) ? [] : [
   { name: imagePullSecretName }
 ])
@@ -143,7 +151,7 @@ var platformContainerSecurityContext = platformOptions.?containerSecurityContext
 var platformVolumes = platformPodVolumes
 var platformVolumeMounts = containerVolumeMounts
 var platformEnvVars = map(containerEnv, envVar => contains(envVar, 'value')
-  ? union(envVar, { value: replace(string(envVar.value), '{resource}', normalizedName) })
+  ? union(envVar, { value: replace(replace(string(envVar.value), '{resource}', normalizedName), '{serviceAccount}', platformServiceAccountName) })
   : envVar)
 var platformEnvFrom = map(containerEnvFromSecrets, secretName => {
   secretRef: {

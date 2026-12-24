@@ -9,7 +9,8 @@
       "WorkspaceName": "oms-azure",
       "GatewayName": "oms-gateway",
       "IngressNamespace": "oms-ingress",
-      "IngressTlsSecretName": "app-tls"
+      "IngressTlsSecretName": "app-tls",
+      "SharedWorkloadIdentity": false
     },
     "Cluster": {
       "RegistryName": "<globally-unique-acr-name>",
@@ -39,7 +40,8 @@
       "GatewayName": "oms-gateway",
       "IngressNamespace": "envoy-gateway-system",
       "RegistryExtensionName": "bcd-connected-registry",
-      "ClusterAccess": "ClusterConnect"
+      "ClusterAccess": "ClusterConnect",
+      "SharedWorkloadIdentity": false
     },
     "Cluster": {
       "Location": "<azure-local-instance-region>",

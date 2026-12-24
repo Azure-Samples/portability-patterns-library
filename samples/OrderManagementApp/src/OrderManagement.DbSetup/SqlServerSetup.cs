@@ -15,7 +15,7 @@ namespace OrderManagement.DbSetup;
 /// database user per service with only the rights its statements need. On Azure the users are the
 /// services' Entra identities (<c>SQL_API_CLIENT_ID</c>, <c>SQL_PROCESSOR_CLIENT_ID</c>: their managed
 /// identities' client IDs); elsewhere they are SQL logins (<c>SQL_API_PASSWORD</c>,
-/// <c>SQL_PROCESSOR_PASSWORD</c>).
+/// <c>SQL_PROCESSOR_PASSWORD</c>). Services that share one Entra identity share one user.
 /// </summary>
 public sealed class SqlServerSetup(
     IOptions<SqlOptions> options,
@@ -26,7 +26,7 @@ public sealed class SqlServerSetup(
 {
     private readonly ILogger _logger = loggerFactory.CreateLogger<SqlServerSetup>();
 
-    private sealed record Principal(string Name, string? ClientId, string? Password, string Permissions);
+    internal sealed record Principal(string Name, string? ClientId, string? Password, string Permissions);
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -38,11 +38,11 @@ public sealed class SqlServerSetup(
         // What each service's statements need (Shared/Persistence/SqlOrderStore.cs): the api reads a
         // customer's orders; the processor inserts an order once (MERGE ... WHEN NOT MATCHED) and reads
         // it back before releasing a dead-lettered order's stock.
-        Principal[] principals =
+        Principal[] principals = ShareUsers(
         [
             ReadPrincipal("api", "SQL_API", "SELECT"),
             ReadPrincipal("processor", "SQL_PROCESSOR", "SELECT, INSERT")
-        ];
+        ]);
 
         _logger.LogInformation("Setting up SQL host {Host}, database {Database}", target.Host, target.Database);
 
@@ -76,6 +76,23 @@ public sealed class SqlServerSetup(
             _logger.LogInformation("Database user {User} has {Permissions} on dbo.Orders", principal.Name, principal.Permissions);
         }
     }
+
+    /// <summary>
+    /// Services that share one Entra identity (deployed with <c>-SharedWorkloadIdentity</c>) sign in
+    /// as one database user, so they get one, named after all of them, with the rights of each. A
+    /// database can't hold two users for one identity.
+    /// </summary>
+    internal static Principal[] ShareUsers(IEnumerable<Principal> principals) =>
+        principals
+            .GroupBy(principal => (principal.ClientId, Login: principal.ClientId is null ? principal.Name : null))
+            .Select(group => group.Count() == 1 ? group.First() : new Principal(
+                string.Join('-', group.Select(principal => principal.Name)),
+                group.Key.ClientId,
+                null,
+                string.Join(", ", group
+                    .SelectMany(principal => principal.Permissions.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    .Distinct(StringComparer.OrdinalIgnoreCase))))
+            .ToArray();
 
     private Principal ReadPrincipal(string name, string prefix, string permissions)
     {
