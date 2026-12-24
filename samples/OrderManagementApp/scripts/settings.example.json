@@ -40,6 +40,7 @@
       "GatewayName": "oms-gateway",
       "IngressNamespace": "envoy-gateway-system",
       "RegistryExtensionName": "bcd-connected-registry",
+      "ClusterAccess": "ClusterConnect",
       "SharedWorkloadIdentity": false
     },
     "Cluster": {
@@ -53,7 +54,8 @@
       "IpPoolStart": "<first-node-address>",
       "IpPoolEnd": "<last-node-address>",
       "ControlPlaneIp": "<free-address-outside-the-node-pool>",
-      "LoadBalancerAddresses": "<first-address>-<last-address>"
+      "LoadBalancerAddresses": "<first-address>-<last-address>",
+      "AdminGroupObjectId": ""
     },
     "Images": {
       "Mode": "Mirror",
@@ -67,7 +69,9 @@
       "SecretsOfficerObjectIds": [ "<operations-group-object-id>" ]
     },
     "ActiveDirectory": {
-      "ResetBindPassword": false
+      "ResetBindPassword": false,
+      "ArcMachineName": "",
+      "ArcMachineResourceGroup": ""
     },
     "Keycloak": {
       "AdServer": "<domain-controller-fqdn>",

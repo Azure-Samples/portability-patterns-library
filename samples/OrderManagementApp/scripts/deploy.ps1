@@ -12,6 +12,9 @@
     Values come from the 'Common' and 'Deploy' sections of the target in scripts/settings.json. Any
     other argument goes to scripts/deploy/<target>.ps1 and wins over the settings file.
 
+    On Azure Local with 'Common' ClusterAccess 'ClusterConnect', it reaches the cluster through Azure
+    Arc cluster connect for the length of the run; see scripts/lib/cluster-connect.ps1.
+
 .EXAMPLE
     ./scripts/deploy.ps1 -Target Azure
 
@@ -28,6 +31,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if (-not $Target) { throw 'Specify -Target Azure or -Target AzureLocal.' }
 . "$PSScriptRoot/lib/settings.ps1"
+. "$PSScriptRoot/lib/cluster-connect.ps1"
 
 $script = Join-Path $PSScriptRoot "deploy/$($Target.ToLowerInvariant()).ps1"
 $settings = Read-OmsSettings $Target $SettingsPath
@@ -38,10 +42,18 @@ foreach ($argument in $args) {
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
 $previousSubscription = Select-OmsSubscription $settings
+$proxy = $null
 try {
+    if ($Target -eq 'AzureLocal') { $proxy = Start-OmsClusterAccess $settings }
     & $script @arguments @args
+    if ($proxy) {
+        $common = $settings['Common']
+        Write-Host "`nThe app and Keycloak are on the site network, so open them from a machine there. kubectl from this machine needs cluster connect, open in another terminal:" -ForegroundColor Yellow
+        Write-Host "  az connectedk8s proxy --name $($common['ClusterName']) --resource-group $($common['ResourceGroup']) --kube-context $($common['KubeContext'])"
+    }
 }
 finally {
+    Stop-OmsClusterConnect $proxy
     Restore-OmsSubscription $previousSubscription
     Pop-Location
 }
