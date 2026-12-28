@@ -52,6 +52,14 @@ contain {resource}, for credentials that differ per service. A missing Secret is
 param containerEnvFromSecrets array = []
 
 @description('''
+Kubernetes Secrets, by name, that must exist before any container starts: until each does, the
+containers wait, without starting. Names may contain {resource}. For a step the platform completes
+after this Recipe, such as creating the service's database user, which a service must not try to
+sign in as before it exists. Their keys, if any, become environment variables too.
+''')
+param containerRequiredSecrets array = []
+
+@description('''
 Kubernetes Secrets, by Resource Type, for credentials the platform issues instead of that type's
 Recipe, such as keys to a shared object store. A container connected to a resource of the type gets
 the Secret's keys as CONNECTION_<NAME>_<KEY> variables; other containers don't.
@@ -157,6 +165,14 @@ var platformEnvFrom = map(containerEnvFromSecrets, secretName => {
   secretRef: {
     name: replace(string(secretName), '{resource}', normalizedName)
     optional: true
+  }
+})
+// LOCAL ADDITION. Not optional: the kubelet doesn't start a container whose envFrom Secret is
+// missing, and starts it once the Secret exists.
+var platformRequiredEnvFrom = map(containerRequiredSecrets, secretName => {
+  secretRef: {
+    name: replace(string(secretName), '{resource}', normalizedName)
+    optional: false
   }
 })
 
@@ -383,8 +399,8 @@ var containerSpecs = reduce(containerItems, [], (acc, item) => concat(acc, [{
     } : {},
     // Connections that surface secretName still inject that Kubernetes Secret via envFrom, followed
     // by the platform's Secrets. An explicit env entry wins over envFrom for the same name.
-    length(concat(secretNameEnvFrom, platformConnectionEnvFrom, platformEnvFrom)) > 0 ? {
-      envFrom: concat(secretNameEnvFrom, platformConnectionEnvFrom, platformEnvFrom)
+    length(concat(secretNameEnvFrom, platformConnectionEnvFrom, platformEnvFrom, platformRequiredEnvFrom)) > 0 ? {
+      envFrom: concat(secretNameEnvFrom, platformConnectionEnvFrom, platformEnvFrom, platformRequiredEnvFrom)
     } : {},
     // Add volume mounts, plus the platform's mounts and the service's own certificate
     (contains(item.value, 'volumeMounts') || length(platformVolumeMounts) > 0 || (!empty(serviceCertificateIssuer) && contains(item.value.?ports ?? {}, 'https'))) ? {

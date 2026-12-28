@@ -101,7 +101,10 @@ above. To change the schema, add the next numbered `.sql` file.
 
 - **Azure:** Azure SQL and PostgreSQL accept Entra sign-in only, with no passwords. Their
   administrator is a dedicated managed identity, `id-oms-db-admin`, used by the setup job alone. The
-  services' users are their managed identities.
+  services' users are their managed identities. A service starts only once its user exists: the
+  deploy script then writes Secret `<service>-db-user`, which the Recipe Pack makes its containers
+  wait for. Started earlier, it would fail to sign in repeatedly, which Microsoft Defender for Cloud
+  reports as a brute-force attack.
 - **Azure Local:** each service has its own database login. The deploy script generates the
   passwords on site into Secret `oms-db-passwords` and gives each service only its own, in
   `<service>-db-credentials`. See [Running on Azure Local](./run-on-azure-local.md#credentials) to
