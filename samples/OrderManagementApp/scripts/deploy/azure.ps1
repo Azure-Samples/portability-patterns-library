@@ -9,7 +9,11 @@
     registrations.
 
     After `rad deploy` it runs the database setup job as the database administrator, which creates
-    each service's least-privilege database user, and applies the network policies.
+    each service's least-privilege database user, and applies the network policies. The services'
+    containers don't start before that: the Recipe Pack makes each wait for Secret
+    -DatabaseUserSecretName, which this script writes only once the job has created the service's
+    user. A service that tried its database before then would fail to sign in again and again,
+    which Microsoft Defender for Cloud reports as a brute-force attack.
 
     -SharedWorkloadIdentity, off by default, runs the API and the processor as one service account,
     'shared', with the one managed identity <IdentityPrefix>-shared that provision-infra.ps1
@@ -89,6 +93,9 @@ param(
     # Off by default; see the description.
     [switch]$SharedWorkloadIdentity,
     [string]$DatabaseAdminServiceAccountName = 'dbsetup',
+    # Written in -AppNamespace for each service, with no keys, once its database user exists; its
+    # containers wait for it. {resource} is the service's name.
+    [string]$DatabaseUserSecretName = '{resource}-db-user',
 
     # A RADIUS resource group, not an Azure one. Holds the Radius Environment, Recipe Pack and
     # application resources within the Radius control plane.
@@ -409,6 +416,7 @@ try {
         tag                                 = $ImageTag
         workloadClientIds                   = $workloadClientIds
         serviceAccountNames                 = $serviceAccountNames
+        containerRequiredSecrets            = @($DatabaseUserSecretName)
         queueSenderPrincipalIds             = @($serviceIdentities['api'].principalId)
         queueReceiverPrincipalIds           = @($serviceIdentities['processor'].principalId)
         storageContributorPrincipalIds      = @($serviceIdentities['processor'].principalId)
@@ -597,8 +605,12 @@ try {
         -IngressNamespace $IngressNamespace `
         -ManifestPath (Join-Path $repoRoot 'deploy/network-policies.yaml')
 
-    # The services may have started before their database users existed; restart them so they
-    # connect straight away rather than on their next retry.
+    # Each service's database user exists now, so its containers may start: they wait for this Secret.
+    foreach ($name in $WorkloadNames) {
+        Set-OmsSecret -KubeContext $KubeContext -Namespace $AppNamespace -Name $DatabaseUserSecretName.Replace('{resource}', $name) -Data @{}
+    }
+
+    # Restarted, the services start now rather than at the kubelet's next retry.
     Write-Host "==> Waiting for the application to roll out" -ForegroundColor Cyan
     foreach ($name in $WorkloadNames) {
         Invoke-Checked "restart $name" {

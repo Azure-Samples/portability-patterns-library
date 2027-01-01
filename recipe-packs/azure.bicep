@@ -29,6 +29,13 @@ param serviceAccountNames object = {}
 @description('Client ID of each service\'s managed identity, by container resource name, for the service accounts the Recipe creates.')
 param workloadClientIds object
 
+@description('''
+Secrets, by name, that must exist before a service's containers start; {resource} is the container
+resource name. The deploy script writes them once the database setup job has created each service's
+database user, so no service signs in before its user exists. Empty: containers start at once.
+''')
+param containerRequiredSecrets array = []
+
 @description('Principal IDs of the identities allowed to send to queues.')
 param queueSenderPrincipalIds array = []
 
@@ -117,6 +124,7 @@ var containerIdentityParameters = {
   serviceAccountNames: serviceAccountNames
   azureWorkloadIdentity: true
   workloadClientIds: workloadClientIds
+  containerRequiredSecrets: containerRequiredSecrets
   serviceCertificateIssuer: serviceCertificateIssuer
   platformPodVolumes: useServiceCa ? [
     { name: 'service-ca', secret: { secretName: serviceCaSecretName } }
